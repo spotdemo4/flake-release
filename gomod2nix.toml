@@ -641,5 +641,5 @@ cachePackages = [
     hash = 'sha256-MKd0AdkWEe2A79mGPzOY5I76nMqTsGJKQNPJOKyOwkQ='
 
   [mod.'mvdan.cc/sh/v3']
-    version = 'v3.14.1'
-    hash = 'sha256-+739dk4UfUQAJZd4uwOJ3LjBcuUG2v/wB81wmWB2Stk='
+    version = 'v3.15.0'
+    hash = 'sha256-Z/ba5jG+VkmEL0CJqlSK1BoSTgPqbP7P0CHGCDgdv+Y='
