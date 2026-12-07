@@ -16,7 +16,7 @@ Generates release artifacts for packages in a nix flake:
 - shell scripts in the `out` and `bin` outputs are patched to find bundled files relative to themselves and other nix store programs through `PATH`
 - Linux packages whose `meta.mainProgram` is a script rather than a native binary can be bundled into an AppImage when explicitly enabled
 - packages whose outputs contain only an `.AppImage`, `.apk`, `.aab`, or already compressed archive upload that file as is; Android packages are named without a platform, such as `app_1.2.3.apk`, since they don't run on the system that built them, and APKs without a signature, which Android won't install, are [signed](#apk-signing) when a keystore is set and named `app_1.2.3_unsigned.apk` otherwise
-- Go, Cargo, npm, PyPI, Maven, Gradle, rebar3, and Gleam packages can be published from package source manifests, to the git host's package registry and to crates.io, npmjs.com, pypi.org, Maven Central, pkg.go.dev, and hex.pm
+- Go, Cargo, npm, PyPI, Maven, Gradle, rebar3, Gleam, and Swift packages can be published from package source manifests, to the git host's package registry and to crates.io, npmjs.com, pypi.org, Maven Central, pkg.go.dev, and hex.pm
 
 Packages are built and published in order of their platform's distance from the runner, so a slow cross-compiled build doesn't hold up the rest of the release: native packages and container images first, then [package registries](#package-publishing), then packages for another architecture on the same OS, another OS, and finally another OS and architecture. Container image destinations are validated before anything is built, and the combined image manifest is updated once every image is uploaded.
 
@@ -137,7 +137,7 @@ When no packages are selected and the flake provides none for the current system
 
 Every release in a run is prepared before anything is published: package metadata, versions, and tag namespaces are validated, changelogs are written, and container image destinations are checked. Registry dry runs and package builds, such as `cargo publish --dry-run`, `npm ci`, and Maven Central bundles, run just before each release publishes, since they may need packages that an earlier release in the same run publishes.
 
-Releases are published in the order their tags are resolved, except that a release follows the releases it depends on: those publishing a Cargo dependency, an npm dependency, peer dependency or optional dependency, a Go module requirement, or a Gleam dependency, which may be a rebar3 package, of one of its packages. When a release fails, the releases that depend on it are skipped, while unrelated releases are still published, and the run fails. A summary lists each release as released, failed, or skipped.
+Releases are published in the order their tags are resolved, except that a release follows the releases it depends on: those publishing a Cargo dependency, an npm dependency, peer dependency or optional dependency, a Go module requirement, a Gleam dependency, which may be a rebar3 package, or a Swift registry dependency, of one of its packages. When a release fails, the releases that depend on it are skipped, while unrelated releases are still published, and the run fails. A summary lists each release as released, failed, or skipped.
 
 #### Scoped release tags
 
@@ -153,13 +153,20 @@ Container images append the namespace to the repository path and use the version
 
 Package publishing is enabled by setting `PACKAGE_REGISTRY_TOKEN`. Every package manifest discovered in the selected sources is then published, limited to the kinds the registry host supports:
 
-| Registry host | Go  | Cargo | Gradle | Maven | npm | PyPI |
-| ------------- | --- | ----- | ------ | ----- | --- | ---- |
-| Forgejo       | yes | yes   | yes    | yes   | yes | yes  |
-| Gitea         | yes | yes   | yes    | yes   | yes | yes  |
-| GitHub        | no  | no    | yes    | yes   | yes | no   |
+| Registry host | Go  | Cargo | Gradle | Maven | npm | PyPI | Swift |
+| ------------- | --- | ----- | ------ | ----- | --- | ---- | ----- |
+| Forgejo       | yes | yes   | yes    | yes   | yes | yes  | yes   |
+| Gitea         | yes | yes   | yes    | yes   | yes | yes  | yes   |
+| GitHub        | no  | no    | yes    | yes   | yes | no   | no    |
 
 Forgejo and Gitea use `GIT_SERVER_URL` by default. GitHub npm uses `https://npm.pkg.github.com` and GitHub Maven/Gradle use `https://maven.pkg.github.com/{owner}/{repo}` by default. `PACKAGE_REGISTRY_URL` overrides these defaults. GitHub npm packages must be published under the `PACKAGE_REGISTRY_OWNER` scope, so the staged `package.json` name is rewritten to `@owner/name`, adding the scope to an unscoped name or replacing a different scope; the name itself must be lowercase.
+
+Swift packages are published to the [Swift package registry](https://forgejo.org/docs/latest/user/packages/swift/) as `{scope}.{name}`, where the scope is `PACKAGE_REGISTRY_OWNER` and the name is the one `Package.swift` passes to `Package(name:)`, so a package can be added with `.package(id: "owner.MyLibrary", from: "1.2.3")`. SwiftPM can also use a package straight from its repository, but only when `Package.swift` is at the root of the repository and its tag is unscoped, so the registry is the only way to use a package of a monorepo by version.
+
+- Registry scopes are up to 39 letters, digits, and hyphens, and names up to 100 letters, digits, hyphens, and underscores, so an owner name with `_` or `.` can't be a scope, and a name outside these rules fails the run. Scopes and names are case-insensitive.
+- `Package.swift` is read rather than evaluated, so its name must be a string literal, as in `Package(name: "MyLibrary", ...)`, and every `Package(name:)` in it, such as in `#if` branches, must pass the same one. Comments are ignored. Dependencies on other packages in the run are read from `.package(id:)` entries the same way.
+- The package's directory in its `src` is archived as it is into a zip with a single top-level directory, as `swift package archive-source` does, so it holds exactly what `src` does: for a flake's own source, the files Git tracks. A `package-metadata.json` next to `Package.swift`, which `swift package-registry publish` reads by default, is sent as the release's metadata, such as its description, author, and repository URLs.
+- Forgejo drops a version's prerelease and build metadata, so that `1.2.3-rc.1` would be published as `1.2.3`, and Swift packages with such versions fail the run on Forgejo. Gitea keeps them.
 
 Packages can also be published to [public registries](#public-registries), independently of the git host's registry.
 
@@ -217,6 +224,7 @@ For each requested Nix package, flake-release evaluates `.#<package>.src` and lo
 | PyPI   | `pyproject.toml`                     |
 | rebar3 | `rebar.config`                       |
 | Gleam  | `gleam.toml`                         |
+| Swift  | `Package.swift`                      |
 
 Manifest discovery is not recursive. Sources shared by multiple Nix package attributes with the same `sourceRoot` are published only once per package kind. Evaluated sources are copied in full to writable temporary staging directories before package tools run in the manifest's directory, so files outside `sourceRoot` remain available.
 
@@ -234,10 +242,11 @@ Package ecosystem tools are used from `PATH` when available:
 - PyPI requires `uv`, or `python3` with the `build` and `twine` modules; `uv` is preferred when it is on `PATH`
 - rebar3 requires `rebar3`
 - Gleam requires `gleam` and Erlang's `escript`, and `rebar3` for dependencies built with it
+- Swift requires no tools, since `Package.swift` is read and the package archived without the Swift toolchain
 
 A tool missing from `PATH` is built from the flake's `nixpkgs` input, or from the `nixpkgs` flake registry entry when the flake has no such input, along with the toolchain it needs (for example, `rustc` and a C compiler for `cargo`, or `python3` for `uv`), so the stock Docker action can publish packages too. Tools that can't be found or built are fatal instead of silently skipping publication.
 
-Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, and every built PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. Each registry is asked through its own API:
+Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, and every built PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. Each registry is asked through its own API:
 
 | Registry         | Looked up through                                                                 |
 | ---------------- | --------------------------------------------------------------------------------- |
@@ -249,6 +258,7 @@ Package versions are strict: Go publishes the exact release tag, including a lea
 | Maven Central    | the Publisher API, which needs `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_TOKEN` |
 | pkg.go.dev       | the version's page                                                                |
 | hex.pm           | the release, then its [staged release](#staged-releases)                          |
+| Swift            | the version's release metadata                                                    |
 
 A lookup that fails only warns, and the version is published. If the registry then refuses it as a duplicate, such as with an HTTP 409 response from a Go registry, that conflict fails publication. A Gradle build that publishes only subprojects isn't found at its root project's coordinates, so it is published again and conflicts. `DELETE_OLD_RELEASE_ARTIFACTS` does not delete package registry versions.
 
@@ -257,7 +267,7 @@ With `--dry-run` or `DRY_RUN=true`, nothing is written to a registry and old art
 - discovers sources and checks for required tools
 - looks up versions that registries already have, which a dry run doesn't verify, and only reports a failed lookup
 - validates package metadata and versions
-- prepares Go archives
+- prepares Go and Swift archives
 - runs `cargo publish --dry-run` and `npm publish --dry-run`
 - builds and checks PyPI distributions with `twine check` or `uv publish --dry-run`
 - builds Hex packages with `rebar3 hex build` and `rebar3 hex publish --dry-run`, or `gleam export hex-tarball`

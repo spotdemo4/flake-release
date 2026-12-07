@@ -88,6 +88,7 @@ func TestLookupFindsVersionsInEachRegistry(t *testing.T) {
 		"/api/packages/owner/go/example.com/!repo/@v/v1.2.3.info":                  `{"Version":"v1.2.3"}`,
 		"/api/packages/owner/maven/com/example/app/1.2.3/app-1.2.3.pom":            "<project/>",
 		"/api/packages/owner/pypi/simple/my-project":                               `<a href="/files/my-project-1.2.3.tar.gz#sha256=1">my_project-1.2.3.tar.gz</a><br>`,
+		"/api/packages/owner/swift/owner/MyLib/1.2.3":                              `{"id":"owner.MyLib","version":"1.2.3"}`,
 		"/api/v1/publisher/published?name=app&namespace=com.example&version=1.2.3": `{"published":true}`,
 	})
 	previous := mavenCentralURL
@@ -104,6 +105,7 @@ func TestLookupFindsVersionsInEachRegistry(t *testing.T) {
 		{packagePublication{kind: packageMaven, name: "com.example:app", version: "1.2.3"}, basicAuth("user", "registry-token")},
 		{packagePublication{kind: packageGradle, name: "com.example:app", version: "1.2.3"}, basicAuth("user", "registry-token")},
 		{packagePublication{kind: packagePyPI, name: "My.Project", version: "1.2.3", artifacts: []string{"/tmp/dist/my_project-1.2.3.tar.gz"}}, basicAuth("user", "registry-token")},
+		{packagePublication{kind: packageSwift, name: "owner.MyLib", version: "1.2.3"}, "token registry-token"},
 		{packagePublication{kind: packageGradle, registry: registryMavenCentral, name: "com.example:app", version: "1.2.3"}, "Bearer " + base64.StdEncoding.EncodeToString([]byte("central-user:central-token"))},
 	} {
 		t.Run(string(test.publication.registry)+"/"+string(test.publication.kind), func(t *testing.T) {

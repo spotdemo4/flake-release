@@ -163,6 +163,13 @@ func TestPackageReleaseLinks(t *testing.T) {
 			want:        releaseLink{text: "zip.trev:*:1.0.0", url: "https://trev.zip/llc/-/packages?q=zip.trev&type=maven", registry: "Forgejo"},
 		},
 		{
+			name:        "forgejo swift",
+			provider:    releaseForgejo,
+			cfg:         forgejo,
+			publication: packagePublication{kind: packageSwift, name: "llc.MyLib", version: "1.0.0"},
+			want:        releaseLink{text: "llc.MyLib@1.0.0", url: "https://trev.zip/llc/-/packages/swift/llc.MyLib/1.0.0", registry: "Forgejo"},
+		},
+		{
 			name:        "github npm",
 			provider:    releaseGitHub,
 			cfg:         github,

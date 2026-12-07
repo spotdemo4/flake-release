@@ -26,6 +26,7 @@ const (
 	packageGradle packageKind = "gradle"
 	packageRebar3 packageKind = "rebar3"
 	packageGleam  packageKind = "gleam"
+	packageSwift  packageKind = "swift"
 )
 
 var packageManifests = map[packageKind]string{
@@ -37,6 +38,7 @@ var packageManifests = map[packageKind]string{
 	packageGradle: "build.gradle",
 	packageRebar3: "rebar.config",
 	packageGleam:  "gleam.toml",
+	packageSwift:  "Package.swift",
 }
 
 func packageManifestCandidates(kind packageKind) []string {
@@ -504,8 +506,11 @@ func (publication *packagePublication) validateNixVersions() error {
 
 func publicationIdentity(publication packagePublication) string {
 	name := publication.name
-	if publication.kind == packagePyPI {
+	switch publication.kind {
+	case packagePyPI:
 		name = normalizePyPIName(name)
+	case packageSwift:
+		name = strings.ToLower(name)
 	}
 	return string(publication.registry) + "\x00" + string(packageEcosystem(publication.kind)) + "\x00" + name + "\x00" + publication.version
 }
@@ -593,6 +598,8 @@ func (publication *packagePublication) preflight(set *packagePublicationSet) err
 		return preflightRebar3Package(set, publication)
 	case packageGleam:
 		return preflightGleamPackage(set, publication)
+	case packageSwift:
+		return preflightSwiftPackage(set, publication)
 	default:
 		return fmt.Errorf("unsupported package kind %q", publication.kind)
 	}
@@ -672,6 +679,8 @@ func (publication *packagePublication) publish(set *packagePublicationSet) error
 		return publishRebar3Package(set, publication)
 	case packageGleam:
 		return publishGleamPackage(set, publication)
+	case packageSwift:
+		return publishSwiftPackage(set, publication)
 	default:
 		return fmt.Errorf("unsupported package kind %q", publication.kind)
 	}
@@ -770,7 +779,7 @@ func selectPackageKinds(cfg config, provider releaseProvider) ([]packageKind, bo
 func supportedPackageKinds(provider releaseProvider) []packageKind {
 	switch provider {
 	case releaseForgejo, releaseGitea:
-		return []packageKind{packageCargo, packageGo, packageGradle, packageMaven, packageNPM, packagePyPI}
+		return []packageKind{packageCargo, packageGo, packageGradle, packageMaven, packageNPM, packagePyPI, packageSwift}
 	case releaseGitHub:
 		return []packageKind{packageGradle, packageMaven, packageNPM}
 	default:

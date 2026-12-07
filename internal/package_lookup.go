@@ -158,6 +158,8 @@ func (publication *packagePublication) lookup(set *packagePublicationSet) (regis
 	case packageMaven, packageGradle:
 		username := firstNonEmpty(set.cfg.packageRegistryUsername, set.cfg.packageRegistryOwner)
 		return lookupMavenRepository(set.registryURL(publication.kind), username, token, name, version)
+	case packageSwift:
+		return lookupSwiftRegistry(set, publication)
 	default:
 		return registryVersion{}, fmt.Errorf("unsupported package kind %q", publication.kind)
 	}
