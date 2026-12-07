@@ -55,7 +55,7 @@
             ];
             packages = with pkgs; [
               # go
-              go
+              trev.go
               gopls
               gotools
               golangci-lint
@@ -85,14 +85,14 @@
           release = pkgs.mkShell {
             packages = with pkgs; [
               self.packages.${system}.default
-              go # go packages
+              trev.go # go packages
             ];
           };
 
           update = pkgs.mkShell {
             packages = with pkgs; [
               trev.renovate
-              go # go mod tidy
+              trev.go # go mod tidy
             ];
           };
 
@@ -105,7 +105,7 @@
               xz
             ];
             packages = with pkgs; [
-              go
+              trev.go
               govulncheck # go
               flake-checker # nix
               zizmor # actions
@@ -118,7 +118,7 @@
           dev = "go run .";
           update-deps = {
             packages = with pkgs; [
-              go
+              trev.go
               gomod2nix.packages.${system}.default
             ];
             script = ''
@@ -224,6 +224,26 @@
               export GOFLAGS="$GOFLAGS ${goFlags}"
               cp ${./.golangci.yaml} .golangci.yaml
               golangci-lint run ./...
+            '';
+          };
+
+          # go.mod's toolchain line can't be newer than the go that builds the package
+          go-toolchain = {
+            root = ./.;
+            files = ./go.mod;
+            packages = with pkgs; [
+              self.packages.${system}.default.passthru.go
+              jq
+            ];
+            script = ''
+              export GOTOOLCHAIN=local
+              toolchain=$(go mod edit -json | jq -r '.Toolchain // empty')
+              version=$(go env GOVERSION)
+              if [[ -n "$toolchain" && "$(printf '%s\n' "$toolchain" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+                echo "go.mod's toolchain line is $toolchain, but the package is built with $version" >&2
+                echo "run 'nix flake update trevpkgs' once trev.go in trevpkgs has $toolchain" >&2
+                exit 1
+              fi
             '';
           };
 
