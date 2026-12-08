@@ -24,6 +24,12 @@ Runs that produce no releasable outputs fail without creating a release, unless 
 
 ### Release description
 
+The release description starts with a changelog of the commit subjects since the previous release, grouped into features, fixes, and other changes.
+
+A host links a `#123` reference to its own issue or pull request, so on a mirror or fork, references to pull requests merged upstream would point at an unrelated issue, or nowhere. A reference is rewritten as a link to the upstream pull request, such as `[owner/repo#123](https://host/owner/repo/pulls/123)`, when that pull request was merged as the commit itself. The upstream repository is `GIT_UPSTREAM_URL`, or otherwise every one of the release repository's fork parent, the repository it pull mirrors on Forgejo and Gitea, and its homepage or website that is a repository on a GitHub, Gitea, or Forgejo host, such as a GitHub push mirror whose homepage is the Forgejo repository it mirrors. Other references, such as to the release repository's own issues, are kept as they are, and so are references to commits other than the last of a rebase-merged pull request, since a pull request records only one merge commit.
+
+Finding the upstream takes one API request for the release repository and one for each candidate repository, and only once an upstream is found does each reference take one more request per upstream. Requests to the release host use `GIT_TOKEN`, requests to github.com use `GITHUB_TOKEN`, and requests to any other host are unauthenticated. A host that fails a lookup, such as by rate limiting it, is warned about once and not asked again during the run, and references that only it could link are kept as they are.
+
 Once everything is published, a `## Packages` section is added to the release description, listing the combined container image and each package published to a registry, with a link to its page:
 
 - Container images in the git host's default registry link to the image's page on the host: on GitHub, `https://github.com/{owner}/{repo}/pkgs/container/{name}`, and on Forgejo and Gitea, `{server}/{owner}/-/packages/container/{name}/{version}`. Images in any other registry are listed without a link.
@@ -53,6 +59,7 @@ Packages are flake attribute paths such as `packages.x86_64-linux.server`. If a 
 | GIT_SERVER_URL                    | Server to push releases                                                              | `GITHUB_SERVER_URL` in Actions, or from `remote.origin.url` | `https://github.com`           |
 | GIT_ACTOR                         | User for Gitea & Forgejo                                                             | `GITHUB_ACTOR` in Actions, or Git user name                 | `github-actions[bot]`          |
 | GIT_TOKEN                         | Token used to push releases                                                          | `GITHUB_TOKEN`                                              |                                |
+| GIT_UPSTREAM_URL                  | Repository that changelog `#123` references [link to](#release-description)          | fork parent, pull mirror source, or homepage                | `https://trev.zip/llc/repo`    |
 | GITHUB_TOKEN                      | github.com access token for Nix, and release token when `GIT_TOKEN` is unset         |                                                             |                                |
 | TAG                               | Release only packages with this version; see [release tags](#release-tags)           | CI tag event                                                | `packages/api/v1.2.3`          |
 | CONTAINER_REGISTRY                | Container registry                                                                   | `ghcr.io` on GitHub, `GIT_SERVER_URL` host                  | `ghcr.io`                      |
@@ -297,6 +304,7 @@ Check out the full Git history and tags with `fetch-depth: 0`. flake-release use
     git_server_url: # default: ${{ github.server_url }}
     git_actor: # default: ${{ github.actor }}
     git_token: # default: ${{ github.token }}
+    git_upstream_url: # repository that changelog #123 references link to; default: fork parent, pull mirror source, or homepage
     github_token: # github.com token for Nix; default: git_token when releasing to github.com
     container_registry: # default: ghcr.io on GitHub, server host otherwise
     container_registry_username: # default: ${{ github.actor }}

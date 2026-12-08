@@ -23,6 +23,7 @@ type config struct {
 	gitServerURL                   string
 	gitActor                       string
 	gitToken                       string
+	gitUpstreamURL                 string
 	containerRegistry              string
 	containerRegistryUsername      string
 	containerRegistryPassword      string
@@ -103,6 +104,7 @@ func configFromEnv() config {
 		gitServerURL:                   actionsEnv("GIT_SERVER_URL", "GITHUB_SERVER_URL"),
 		gitActor:                       actionsEnv("GIT_ACTOR", "GITHUB_ACTOR"),
 		gitToken:                       gitTokenEnv(),
+		gitUpstreamURL:                 os.Getenv("GIT_UPSTREAM_URL"),
 		containerRegistry:              deprecatedEnv("CONTAINER_REGISTRY", "REGISTRY"),
 		containerRegistryUsername:      deprecatedEnv("CONTAINER_REGISTRY_USERNAME", "REGISTRY_USERNAME"),
 		containerRegistryPassword:      deprecatedEnv("CONTAINER_REGISTRY_PASSWORD", "REGISTRY_PASSWORD"),
@@ -345,6 +347,7 @@ func Run(args []string) error {
 	}
 
 	release := newReleaseClient(provider, cfg)
+	links := newPullRequestLinker(cfg, provider)
 	// Every release is prepared and validated before anything is published. Registry
 	// dry runs, which may need packages from earlier releases, run as each one publishes.
 	prepared := make([]preparedRelease, 0, len(groups))
@@ -357,7 +360,7 @@ func Run(args []string) error {
 		if len(groups) > 1 {
 			section("Preparing release %s", group.tag.full)
 		}
-		ready, err := prepareRelease(cfg, provider, group, changelogOnly)
+		ready, err := prepareRelease(cfg, provider, group, changelogOnly, links)
 		prepared = append(prepared, ready)
 		if err != nil {
 			return err
@@ -764,7 +767,7 @@ func (release preparedRelease) Close() {
 	}
 }
 
-func prepareRelease(cfg config, provider releaseProvider, group releaseGroup, changelogOnly bool) (preparedRelease, error) {
+func prepareRelease(cfg config, provider releaseProvider, group releaseGroup, changelogOnly bool, links *pullRequestLinker) (preparedRelease, error) {
 	prepared := preparedRelease{releaseGroup: group, changelogOnly: changelogOnly}
 	packages := make([]string, 0, len(group.packages))
 	nixVersions := make(map[string]string, len(group.packages))
@@ -778,7 +781,7 @@ func prepareRelease(cfg config, provider releaseProvider, group releaseGroup, ch
 	if err != nil {
 		return prepared, err
 	}
-	prepared.changelog, err = gitChangelog(group.tag)
+	prepared.changelog, err = gitChangelog(group.tag, links)
 	if err != nil {
 		return prepared, err
 	}

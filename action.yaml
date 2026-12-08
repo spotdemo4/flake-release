@@ -31,6 +31,10 @@ inputs:
     required: false
     default: ${{ github.token }}
 
+  git_upstream_url:
+    description: repository that changelog pull request references link to; default is the fork parent, pull mirror source, or homepage
+    required: false
+
   github_repository:
     description: deprecated; use git_repository
     required: false
@@ -184,6 +188,7 @@ runs:
     GIT_SERVER_URL: ${{ inputs.github_server_url || inputs.git_server_url }}
     GIT_ACTOR: ${{ inputs.github_actor || inputs.git_actor }}
     GIT_TOKEN: ${{ (inputs.github_server_url || inputs.git_server_url) == 'https://github.com' && inputs.github_token || inputs.git_token }}
+    GIT_UPSTREAM_URL: ${{ inputs.git_upstream_url }}
     # git_token is only a github.com token when releasing to github.com
     GITHUB_TOKEN: ${{ inputs.github_token || ((inputs.github_server_url || inputs.git_server_url) == 'https://github.com' && inputs.git_token) || '' }}
     CONTAINER_REGISTRY: ${{ inputs.registry || inputs.container_registry }}

@@ -339,7 +339,10 @@ func gitOriginSCPHost(origin string) string {
 	return host
 }
 
-func gitChangelog(tag releaseTag) (string, error) {
+// gitChangelog writes the changelog for tag to a temporary file and returns its path.
+// links, when not nil, links pull request references in commit subjects to an upstream
+// repository.
+func gitChangelog(tag releaseTag, links *pullRequestLinker) (string, error) {
 	repo, err := openGitRepository()
 	if err != nil {
 		return "", err
@@ -351,7 +354,7 @@ func gitChangelog(tag releaseTag) (string, error) {
 		return "", err
 	}
 
-	log, err := changelog(repo, lastTag, tag)
+	log, err := changelog(repo, lastTag, tag, links)
 	if err != nil {
 		return "", err
 	}
@@ -459,7 +462,7 @@ func previousTag(repo *git.Repository, tag releaseTag) (string, error) {
 	return root.String(), nil
 }
 
-func changelog(repo *git.Repository, from string, to releaseTag) (string, error) {
+func changelog(repo *git.Repository, from string, to releaseTag, links *pullRequestLinker) (string, error) {
 	fromHash, err := revisionCommitHash(repo, from)
 	if err != nil {
 		return "", err
@@ -499,6 +502,7 @@ func changelog(repo *git.Repository, from string, to releaseTag) (string, error)
 		}
 
 		subject, _, _ := strings.Cut(commit.Message, "\n")
+		subject = links.linkSubject(subject, commit.Hash.String())
 		lines = append(lines, "* "+subject+" ("+commit.Hash.String()+")")
 	}
 

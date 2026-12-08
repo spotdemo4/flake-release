@@ -207,7 +207,7 @@ func TestSetupContainerEnvironmentChangelog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := gitChangelog(tag)
+	path, err := gitChangelog(tag, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

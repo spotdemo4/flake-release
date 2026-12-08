@@ -568,7 +568,7 @@ func TestGitChangelogForCurrentRepositoryTags(t *testing.T) {
 		t.Skip("v0.17.0 tag is not available")
 	}
 
-	changelog, err := gitChangelog(parseReleaseTag("v0.17.0"))
+	changelog, err := gitChangelog(parseReleaseTag("v0.17.0"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func commitGitTestIndex(t *testing.T, repo *git.Repository, message string, pare
 func readGitTestChangelog(t *testing.T, tag string) string {
 	t.Helper()
 
-	path, err := gitChangelog(parseReleaseTag(tag))
+	path, err := gitChangelog(parseReleaseTag(tag), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
