@@ -77,13 +77,15 @@ type gleamRequirement struct {
 
 // preflightRebar3Package only requires rebar3, since the package's identity comes from
 // the tarball that verification builds. Its name in the .app.src is read early, so
-// releases that depend on it can be ordered after it.
+// releases that depend on it can be ordered after it, and so are its dependencies in
+// rebar.config, so it can be ordered after the releases of those, and its checkout
+// dependencies replaced with Hex requirements.
 func preflightRebar3Package(set *packagePublicationSet, publication *packagePublication) error {
 	if err := set.commands.require("rebar3"); err != nil {
 		return err
 	}
 	publication.manifestName = rebar3PackageNameFromSource(publication.dir)
-	return nil
+	return readRebar3Dependencies(publication)
 }
 
 // rebar3PackageNameFromSource returns the Hex package name of the single application in
@@ -283,9 +285,9 @@ func preflightGleamPackage(set *packagePublicationSet, publication *packagePubli
 	return nil
 }
 
-// gleamPathDependencyVersion returns the version of the Gleam or rebar3 package in dir:
+// hexPathDependencyVersion returns the version of the Gleam or rebar3 package in dir:
 // the version in its gleam.toml, or the vsn in the .app.src of its single application.
-func gleamPathDependencyVersion(dir string) (string, error) {
+func hexPathDependencyVersion(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "gleam.toml"))
 	switch {
 	case err == nil:

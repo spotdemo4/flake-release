@@ -639,6 +639,8 @@ func (publication *packagePublication) resolvePathDependencies(versions map[stri
 	switch publication.kind {
 	case packageGleam:
 		return rewriteGleamPathDependencies(publication, versions)
+	case packageRebar3:
+		return rewriteRebar3PathDependencies(publication, versions)
 	default:
 		return fmt.Errorf("%s packages can't replace path dependencies", publication.kind)
 	}
@@ -648,8 +650,8 @@ func (publication *packagePublication) resolvePathDependencies(versions map[stri
 // dependency in dir declares.
 func (publication *packagePublication) pathDependencyManifestVersion(dir string) (string, error) {
 	switch publication.kind {
-	case packageGleam:
-		return gleamPathDependencyVersion(dir)
+	case packageGleam, packageRebar3:
+		return hexPathDependencyVersion(dir)
 	default:
 		return "", fmt.Errorf("%s packages can't read path dependency versions", publication.kind)
 	}
