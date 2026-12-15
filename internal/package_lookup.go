@@ -130,6 +130,11 @@ func (publication *packagePublication) lookup(set *packagePublicationSet) (regis
 	case registryPkgGoDev:
 		return lookupPkgGoDev(name, version)
 	case registryMavenCentral:
+		if publication.kind == packageGradle {
+			return set.lookupGradlePublications(publication, func(coordinates mavenCoordinates) (registryVersion, error) {
+				return lookupMavenCentral(set.cfg.mavenCentralUsername, set.cfg.mavenCentralToken, coordinates.name(), coordinates.version)
+			})
+		}
 		return lookupMavenCentral(set.cfg.mavenCentralUsername, set.cfg.mavenCentralToken, name, version)
 	case registryCratesIO:
 		return lookupCargoIndex(cratesIOIndexURL, "", name, version)
@@ -155,9 +160,14 @@ func (publication *packagePublication) lookup(set *packagePublicationSet) (regis
 	case packagePyPI:
 		registryURL, username, token := set.pyPIRegistry(registryHost)
 		return lookupPyPI(registryURL+"/simple/", username, token, name, publication.artifacts)
-	case packageMaven, packageGradle:
+	case packageMaven:
 		username := firstNonEmpty(set.cfg.packageRegistryUsername, set.cfg.packageRegistryOwner)
 		return lookupMavenRepository(set.registryURL(publication.kind), username, token, name, version)
+	case packageGradle:
+		username := firstNonEmpty(set.cfg.packageRegistryUsername, set.cfg.packageRegistryOwner)
+		return set.lookupGradlePublications(publication, func(coordinates mavenCoordinates) (registryVersion, error) {
+			return lookupMavenRepository(set.registryURL(publication.kind), username, token, coordinates.name(), coordinates.version)
+		})
 	case packageSwift:
 		return lookupSwiftRegistry(set, publication)
 	default:
@@ -295,8 +305,32 @@ func lookupPkgGoDev(modulePath string, version string) (registryVersion, error) 
 	return registryVersion{served: found}, err
 }
 
+// lookupGradlePublications looks up each Maven publication of the Gradle build with
+// lookup, since a multi-project build may publish only its subprojects, none named
+// after the root project. The registry has the version once it has every publication.
+func (set *packagePublicationSet) lookupGradlePublications(publication *packagePublication, lookup func(mavenCoordinates) (registryVersion, error)) (registryVersion, error) {
+	publications, err := set.listGradlePublications(publication)
+	if err != nil {
+		return registryVersion{}, err
+	}
+	var missing []string
+	for _, coordinates := range publications {
+		existing, err := lookup(coordinates)
+		if err != nil {
+			return registryVersion{}, err
+		}
+		if !existing.served {
+			missing = append(missing, coordinates.String())
+		}
+	}
+	if len(missing) > 0 && len(missing) < len(publications) {
+		status("only some of its publications are there; missing %s", strings.Join(missing, ", "))
+	}
+	return registryVersion{served: len(missing) == 0}, nil
+}
+
 // lookupMavenRepository looks the version's POM up in the Maven repository at
-// repositoryURL. A Gradle build is looked up by its root project's coordinates.
+// repositoryURL.
 func lookupMavenRepository(repositoryURL string, username string, password string, name string, version string) (registryVersion, error) {
 	groupID, artifactID, ok := strings.Cut(name, ":")
 	if !ok {

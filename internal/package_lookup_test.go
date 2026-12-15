@@ -2,6 +2,7 @@ package flakerelease
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -103,10 +104,9 @@ func TestLookupFindsVersionsInEachRegistry(t *testing.T) {
 		{packagePublication{kind: packageNPM, name: "@scope/example", version: "1.2.3"}, "Bearer registry-token"},
 		{packagePublication{kind: packageGo, name: "example.com/Repo", version: "v1.2.3"}, "token registry-token"},
 		{packagePublication{kind: packageMaven, name: "com.example:app", version: "1.2.3"}, basicAuth("user", "registry-token")},
-		{packagePublication{kind: packageGradle, name: "com.example:app", version: "1.2.3"}, basicAuth("user", "registry-token")},
 		{packagePublication{kind: packagePyPI, name: "My.Project", version: "1.2.3", artifacts: []string{"/tmp/dist/my_project-1.2.3.tar.gz"}}, basicAuth("user", "registry-token")},
 		{packagePublication{kind: packageSwift, name: "owner.MyLib", version: "1.2.3"}, "token registry-token"},
-		{packagePublication{kind: packageGradle, registry: registryMavenCentral, name: "com.example:app", version: "1.2.3"}, "Bearer " + base64.StdEncoding.EncodeToString([]byte("central-user:central-token"))},
+		{packagePublication{kind: packageMaven, registry: registryMavenCentral, name: "com.example:app", version: "1.2.3"}, "Bearer " + base64.StdEncoding.EncodeToString([]byte("central-user:central-token"))},
 	} {
 		t.Run(string(test.publication.registry)+"/"+string(test.publication.kind), func(t *testing.T) {
 			set := hostLookupSet(server, test.publication)
@@ -191,6 +191,148 @@ func TestCheckRegistryWarnsWhenLookupFails(t *testing.T) {
 	}
 	if want := "warning: can't check whether Forgejo already has it, so it is published: GET " + server.URL + "/api/packages/owner/npm/example failed: 500 Internal Server Error: lookup failed"; !strings.Contains(output.String(), want) {
 		t.Fatalf("output = %q; want %q", output.String(), want)
+	}
+}
+
+// gradleLookupSet is a Forgejo and Maven Central publication set for a Gradle build
+// whose subprojects publish runtime and compiler, counting the builds that list them.
+func gradleLookupSet(t *testing.T, server *registryServer, listings *int) *packagePublicationSet {
+	t.Helper()
+	previous := mavenCentralURL
+	mavenCentralURL = server.URL
+	t.Cleanup(func() { mavenCentralURL = previous })
+	publication := packagePublication{kind: packageGradle, source: "/src", dir: t.TempDir(), name: "com.example:app", version: "1.2.3"}
+	central := publication
+	central.registry = registryMavenCentral
+	set := hostLookupSet(server, publication)
+	set.packages = append(set.packages, central)
+	set.temporaryDir = t.TempDir()
+	set.cfg.mavenCentralUsername, set.cfg.mavenCentralToken = "central-user", "central-token"
+	set.commands = fakePackageCommandRunner{
+		requireFunc: func(string) error { return nil },
+		captureFunc: func(options commandOptions) (string, error) {
+			*listings++
+			if options.name != "gradle" || !slices.Contains(options.args, gradlePublicationsTask) || options.dir != publication.dir {
+				t.Fatalf("listing command = %q %q in %s", options.name, options.args, options.dir)
+			}
+			return "Configuration on demand is an incubating feature.\n" +
+				gradlePublicationPrefix + "com.example:app-runtime:1.2.3\n" +
+				gradlePublicationPrefix + "com.example:app-compiler:1.2.3\n", nil
+		},
+	}
+	return set
+}
+
+func TestLookupGradleFindsEveryPublication(t *testing.T) {
+	server := useRegistryServer(t, map[string]string{
+		"/api/packages/owner/maven/com/example/app-runtime/1.2.3/app-runtime-1.2.3.pom":     "<project/>",
+		"/api/packages/owner/maven/com/example/app-compiler/1.2.3/app-compiler-1.2.3.pom":   "<project/>",
+		"/api/v1/publisher/published?name=app-runtime&namespace=com.example&version=1.2.3":  `{"published":true}`,
+		"/api/v1/publisher/published?name=app-compiler&namespace=com.example&version=1.2.3": `{"published":true}`,
+	})
+	listings := 0
+	set := gradleLookupSet(t, server, &listings)
+	if err := set.checkRegistries(); err != nil {
+		t.Fatal(err)
+	}
+	for _, publication := range set.packages {
+		if !publication.served {
+			t.Fatalf("%s publication was not found", packageRegistryName(publication.registry, set.provider))
+		}
+	}
+	if listings != 1 {
+		t.Fatalf("gradle listed the publications %d times; want once for both registries", listings)
+	}
+	if requests := server.recorded(); len(requests) != 4 {
+		t.Fatalf("requests = %q; want each publication looked up on each registry", requests)
+	}
+}
+
+func TestLookupGradleNeedsEveryPublication(t *testing.T) {
+	output := captureHumanOutput(t)
+	server := useRegistryServer(t, map[string]string{
+		"/api/packages/owner/maven/com/example/app-runtime/1.2.3/app-runtime-1.2.3.pom":    "<project/>",
+		"/api/v1/publisher/published?name=app-runtime&namespace=com.example&version=1.2.3": `{"published":true}`,
+	})
+	listings := 0
+	set := gradleLookupSet(t, server, &listings)
+	if err := set.checkRegistries(); err != nil {
+		t.Fatal(err)
+	}
+	for _, publication := range set.packages {
+		if publication.served {
+			t.Fatalf("%s publication was found without app-compiler", packageRegistryName(publication.registry, set.provider))
+		}
+	}
+	if want := "missing com.example:app-compiler:1.2.3"; !strings.Contains(output.String(), want) {
+		t.Fatalf("output = %q; want %q", output.String(), want)
+	}
+}
+
+func TestLookupGradleWarnsOnceWhenListingFails(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		capture func(commandOptions) (string, error)
+		warning string
+	}{
+		{
+			name:    "gradle fails",
+			capture: func(commandOptions) (string, error) { return "", errors.New("exit status 1") },
+			warning: "so it is published: listing gradle publications: exit status 1",
+		},
+		{
+			name:    "no publications",
+			capture: func(commandOptions) (string, error) { return "BUILD SUCCESSFUL\n", nil },
+			warning: "so it is published: gradle build has no Maven publications",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := captureHumanOutput(t)
+			server := useRegistryServer(t, nil)
+			listings := 0
+			set := gradleLookupSet(t, server, &listings)
+			set.commands = fakePackageCommandRunner{
+				requireFunc: func(string) error { return nil },
+				captureFunc: func(options commandOptions) (string, error) {
+					listings++
+					if !slices.Contains(options.secrets, "registry-token") || !slices.Contains(options.secrets, "central-token") {
+						t.Errorf("listing secrets = %q; want both registry tokens redacted", options.secrets)
+					}
+					return test.capture(options)
+				},
+			}
+			if err := set.checkRegistries(); err != nil {
+				t.Fatal(err)
+			}
+			for _, publication := range set.packages {
+				registry := packageRegistryName(publication.registry, set.provider)
+				if publication.served {
+					t.Fatalf("%s publication was found without a listing", registry)
+				}
+				if want := "can't check whether " + registry + " already has it, " + test.warning; !strings.Contains(output.String(), want) {
+					t.Fatalf("output = %q; want %q", output.String(), want)
+				}
+			}
+			if listings != 1 {
+				t.Fatalf("gradle listed the publications %d times; want once for both registries", listings)
+			}
+			if requests := server.recorded(); len(requests) != 0 {
+				t.Fatalf("requests = %q; want none", requests)
+			}
+		})
+	}
+}
+
+func TestParseGradlePublications(t *testing.T) {
+	publications, err := parseGradlePublications(gradlePublicationPrefix + "com.example:core:1.2.3\n" + gradlePublicationPrefix + "com.example:core:1.2.3\nnoise\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []mavenCoordinates{{"com.example", "core", "1.2.3"}}; !slices.Equal(publications, want) {
+		t.Fatalf("publications = %#v; want %#v", publications, want)
+	}
+	if _, err := parseGradlePublications(gradlePublicationPrefix + "com.example:core:null\n"); err == nil {
+		t.Fatal("publication without a version was accepted")
 	}
 }
 

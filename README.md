@@ -255,21 +255,21 @@ Package ecosystem tools are used from `PATH` when available:
 
 A tool missing from `PATH` is built from the flake's `nixpkgs` input, or from the `nixpkgs` flake registry entry when the flake has no such input, along with the toolchain it needs (for example, `rustc` and a C compiler for `cargo`, or `python3` for `uv`), so the stock Docker action can publish packages too. Tools that can't be found or built are fatal instead of silently skipping publication.
 
-Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, and every built PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. Each registry is asked through its own API:
+Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, and every built PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. A Gradle build, which may publish only its subprojects, is asked for the coordinates of its Maven publications with a task that flake-release adds through an init script, and a registry has the version once it has every one of them, on Maven Central too. A Gradle version that the registry has only some of the publications of is published again, and fails if the registry refuses the ones it has. Each registry is asked through its own API:
 
-| Registry         | Looked up through                                                                 |
-| ---------------- | --------------------------------------------------------------------------------- |
-| Cargo, crates.io | the sparse index                                                                  |
-| npm, npmjs.com   | the package's metadata                                                            |
-| PyPI, pypi.org   | the project's page in the simple index                                            |
-| Go               | the module proxy's `.info` of the version                                         |
-| Maven and Gradle | the version's POM, at the root project's coordinates for Gradle                   |
-| Maven Central    | the Publisher API, which needs `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_TOKEN` |
-| pkg.go.dev       | the version's page                                                                |
-| hex.pm           | the release, then its [staged release](#staged-releases)                          |
-| Swift            | the version's release metadata                                                    |
+| Registry         | Looked up through                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| Cargo, crates.io | the sparse index                                                                     |
+| npm, npmjs.com   | the package's metadata                                                               |
+| PyPI, pypi.org   | the project's page in the simple index                                               |
+| Go               | the module proxy's `.info` of the version                                            |
+| Maven and Gradle | the version's POM, for Gradle at the coordinates of each of the build's publications |
+| Maven Central    | the Publisher API, which needs `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_TOKEN`    |
+| pkg.go.dev       | the version's page                                                                   |
+| hex.pm           | the release, then its [staged release](#staged-releases)                             |
+| Swift            | the version's release metadata                                                       |
 
-A lookup that fails only warns, and the version is published. If the registry then refuses it as a duplicate, such as with an HTTP 409 response from a Go registry, that conflict fails publication. A Gradle build that publishes only subprojects isn't found at its root project's coordinates, so it is published again and conflicts. `DELETE_OLD_RELEASE_ARTIFACTS` does not delete package registry versions.
+A lookup that fails only warns, and the version is published. If the registry then refuses it as a duplicate, such as with an HTTP 409 response from a Go registry, that conflict fails publication. `DELETE_OLD_RELEASE_ARTIFACTS` does not delete package registry versions.
 
 With `--dry-run` or `DRY_RUN=true`, nothing is written to a registry and old artifacts aren't cleaned up. When `PACKAGE_REGISTRY_TOKEN` or a public registry is enabled, a dry run still does the following, without uploading anything:
 

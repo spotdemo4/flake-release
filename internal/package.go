@@ -153,6 +153,9 @@ type packagePublicationSet struct {
 	// explicit is set when the deprecated PUBLISH_PACKAGES selected the host package kinds.
 	explicit bool
 	signer   *openpgp.Entity
+	// gradlePublications caches the listing of each Gradle source's Maven publications,
+	// which every registry's lookup of it needs.
+	gradlePublications map[string]gradlePublicationListing
 }
 
 func applyPackageRegistryDefaults(cfg *config, provider releaseProvider) {
