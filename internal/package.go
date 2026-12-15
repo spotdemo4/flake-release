@@ -108,6 +108,10 @@ type packagePublication struct {
 	nixPackages []nixPackageVersion
 	// publishArgs are extra arguments for the registry's publish command.
 	publishArgs []string
+	// publishTasks are the Gradle tasks that publish only the publications the git
+	// host's registry lacks, when it already has some of them. Every publication is
+	// published when it is empty.
+	publishTasks []string
 	// manifestName is the name other manifests depend on the package by, which differs
 	// from name when the package is renamed for its registry.
 	manifestName string

@@ -44,6 +44,9 @@ type registryVersion struct {
 	// remaining are the PyPI distributions the registry lacks, when it already has
 	// some of them.
 	remaining []string
+	// missingPublications are the Gradle publications the git host's registry lacks,
+	// when it already has some of them.
+	missingPublications []gradlePublication
 }
 
 // checkRegistries asks each publication's registry whether it already has the version,
@@ -108,6 +111,14 @@ func (set *packagePublicationSet) checkRegistry(publication *packagePublication)
 		}
 		status("%s already has %s, so only the other distributions are uploaded", registry, strings.Join(uploaded, ", "))
 		publication.artifacts = existing.remaining
+	case len(existing.missingPublications) > 0:
+		var missing []string
+		publication.publishTasks = nil
+		for _, gradle := range existing.missingPublications {
+			missing = append(missing, gradle.coordinates.String())
+			publication.publishTasks = append(publication.publishTasks, gradle.task)
+		}
+		status("%s has only some of its publications, so only the missing ones are published: %s", registry, strings.Join(missing, ", "))
 	default:
 		status("%s does not have it yet", registry)
 	}
@@ -308,25 +319,39 @@ func lookupPkgGoDev(modulePath string, version string) (registryVersion, error) 
 // lookupGradlePublications looks up each Maven publication of the Gradle build with
 // lookup, since a multi-project build may publish only its subprojects, none named
 // after the root project. The registry has the version once it has every publication.
+// When the git host's registry has only some of them, the missing ones are returned so
+// that only they are published. The Central Portal publishes a deployment as a whole,
+// so it shouldn't have only some of them, and the build is published to it again.
 func (set *packagePublicationSet) lookupGradlePublications(publication *packagePublication, lookup func(mavenCoordinates) (registryVersion, error)) (registryVersion, error) {
 	publications, err := set.listGradlePublications(publication)
 	if err != nil {
 		return registryVersion{}, err
 	}
-	var missing []string
-	for _, coordinates := range publications {
-		existing, err := lookup(coordinates)
+	var missing []gradlePublication
+	for _, gradle := range publications {
+		existing, err := lookup(gradle.coordinates)
 		if err != nil {
 			return registryVersion{}, err
 		}
 		if !existing.served {
-			missing = append(missing, coordinates.String())
+			missing = append(missing, gradle)
 		}
 	}
-	if len(missing) > 0 && len(missing) < len(publications) {
-		status("only some of its publications are there; missing %s", strings.Join(missing, ", "))
+	switch {
+	case len(missing) == 0:
+		return registryVersion{served: true}, nil
+	case len(missing) == len(publications):
+		return registryVersion{}, nil
+	case publication.registry == registryHost:
+		return registryVersion{missingPublications: missing}, nil
+	default:
+		var coordinates []string
+		for _, gradle := range missing {
+			coordinates = append(coordinates, gradle.coordinates.String())
+		}
+		status("only some of its publications are there; missing %s", strings.Join(coordinates, ", "))
+		return registryVersion{}, nil
 	}
-	return registryVersion{served: len(missing) == 0}, nil
 }
 
 // lookupMavenRepository looks the version's POM up in the Maven repository at

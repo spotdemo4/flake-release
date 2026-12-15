@@ -50,11 +50,15 @@ func publishGradlePackage(set *packagePublicationSet, publication *packagePublic
 	if err != nil {
 		return err
 	}
-	args := []string{
-		"--init-script", initScript,
-		"publishAllPublicationsToFlakeReleaseRepository",
-		"--no-daemon",
+	args := []string{"--init-script", initScript}
+	// A version the registry has only some of the publications of gets only the
+	// missing ones, since the registry refuses the others as duplicates.
+	if len(publication.publishTasks) > 0 {
+		args = append(args, publication.publishTasks...)
+	} else {
+		args = append(args, "publishAllPublicationsToFlakeReleaseRepository")
 	}
+	args = append(args, "--no-daemon")
 	return set.commands.run(commandOptions{
 		name:    executable,
 		args:    args,
@@ -79,6 +83,13 @@ func (coordinates mavenCoordinates) String() string {
 	return coordinates.name() + ":" + coordinates.version
 }
 
+// gradlePublication is a Maven publication of a Gradle build, and the task that
+// publishes only it to the git host's registry.
+type gradlePublication struct {
+	coordinates mavenCoordinates
+	task        string
+}
+
 // gradlePublicationsTask is the task that gradlePublicationsInitScript adds to every
 // project, and gradlePublicationPrefix starts each line it prints.
 const (
@@ -88,18 +99,24 @@ const (
 
 // gradlePublicationsInitScript adds a task to every project that prints the coordinates
 // of the project's Maven publications, which publishAllPublicationsToFlakeReleaseRepository
-// publishes. The task reads them when it is configured, after every project is evaluated.
+// publishes, each followed by the path of the task that publishes only it, such as
+// :runtime:publishMavenPublicationToFlakeReleaseRepository. Gradle names that task after
+// the publication and the flakeRelease repository, capitalizing their first letters.
+// The task reads them when it is configured, after every project is evaluated.
 var gradlePublicationsInitScript = fmt.Sprintf(`allprojects {
     tasks.register("%s") {
-        def coordinates = []
+        def publications = []
         def publishing = project.extensions.findByName("publishing")
         if (publishing != null) {
             publishing.publications.withType(org.gradle.api.publish.maven.MavenPublication).each { publication ->
-                coordinates << "${publication.groupId}:${publication.artifactId}:${publication.version}"
+                def name = publication.name.substring(0, 1).toUpperCase() + publication.name.substring(1)
+                def task = "publish" + name + "PublicationToFlakeReleaseRepository"
+                def path = project.path == ":" ? ":" + task : project.path + ":" + task
+                publications << "${publication.groupId}:${publication.artifactId}:${publication.version} ${path}"
             }
         }
         doLast {
-            coordinates.each { println("%s" + it) }
+            publications.each { println("%s" + it) }
         }
     }
 }
@@ -107,14 +124,14 @@ var gradlePublicationsInitScript = fmt.Sprintf(`allprojects {
 
 // gradlePublicationListing is the result of listing a Gradle build's Maven publications.
 type gradlePublicationListing struct {
-	publications []mavenCoordinates
+	publications []gradlePublication
 	err          error
 }
 
 // listGradlePublications returns the coordinates of the Maven publications that the
 // Gradle build publishes. It runs the build to list them once per source, so a listing
 // that fails isn't retried for each registry.
-func (set *packagePublicationSet) listGradlePublications(publication *packagePublication) ([]mavenCoordinates, error) {
+func (set *packagePublicationSet) listGradlePublications(publication *packagePublication) ([]gradlePublication, error) {
 	listing, ok := set.gradlePublications[publication.source]
 	if !ok {
 		listing.publications, listing.err = set.runGradlePublicationListing(publication)
@@ -127,7 +144,7 @@ func (set *packagePublicationSet) listGradlePublications(publication *packagePub
 }
 
 // runGradlePublicationListing runs gradlePublicationsTask in the publication's build.
-func (set *packagePublicationSet) runGradlePublicationListing(publication *packagePublication) ([]mavenCoordinates, error) {
+func (set *packagePublicationSet) runGradlePublicationListing(publication *packagePublication) ([]gradlePublication, error) {
 	path := filepath.Join(set.temporaryDir, "gradle-publications.gradle")
 	if !isFile(path) {
 		if err := os.WriteFile(path, []byte(gradlePublicationsInitScript), 0o600); err != nil {
@@ -150,21 +167,29 @@ func (set *packagePublicationSet) runGradlePublicationListing(publication *packa
 	return parseGradlePublications(output)
 }
 
-// parseGradlePublications reads the coordinates that gradlePublicationsTask prints.
-func parseGradlePublications(output string) ([]mavenCoordinates, error) {
-	var publications []mavenCoordinates
+// parseGradlePublications reads the coordinates and publish tasks that
+// gradlePublicationsTask prints.
+func parseGradlePublications(output string) ([]gradlePublication, error) {
+	var publications []gradlePublication
 	for line := range strings.SplitSeq(output, "\n") {
 		value, ok := strings.CutPrefix(strings.TrimSpace(line), gradlePublicationPrefix)
 		if !ok {
 			continue
 		}
-		parts := strings.Split(strings.TrimSpace(value), ":")
-		if len(parts) != 3 || slices.Contains(parts, "") || slices.Contains(parts, "null") {
-			return nil, fmt.Errorf("gradle publication %q has incomplete coordinates", value)
+		fields := strings.Fields(value)
+		if len(fields) != 2 || !strings.HasPrefix(fields[1], ":") {
+			return nil, fmt.Errorf("gradle publication %q has no publish task", value)
 		}
-		coordinates := mavenCoordinates{groupID: parts[0], artifactID: parts[1], version: parts[2]}
-		if !slices.Contains(publications, coordinates) {
-			publications = append(publications, coordinates)
+		parts := strings.Split(fields[0], ":")
+		if len(parts) != 3 || slices.Contains(parts, "") || slices.Contains(parts, "null") {
+			return nil, fmt.Errorf("gradle publication %q has incomplete coordinates", fields[0])
+		}
+		publication := gradlePublication{
+			coordinates: mavenCoordinates{groupID: parts[0], artifactID: parts[1], version: parts[2]},
+			task:        fields[1],
+		}
+		if !slices.Contains(publications, publication) {
+			publications = append(publications, publication)
 		}
 	}
 	if len(publications) == 0 {

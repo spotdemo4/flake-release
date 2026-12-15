@@ -216,8 +216,8 @@ func gradleLookupSet(t *testing.T, server *registryServer, listings *int) *packa
 				t.Fatalf("listing command = %q %q in %s", options.name, options.args, options.dir)
 			}
 			return "Configuration on demand is an incubating feature.\n" +
-				gradlePublicationPrefix + "com.example:app-runtime:1.2.3\n" +
-				gradlePublicationPrefix + "com.example:app-compiler:1.2.3\n", nil
+				gradlePublicationPrefix + "com.example:app-runtime:1.2.3 :runtime:publishMavenPublicationToFlakeReleaseRepository\n" +
+				gradlePublicationPrefix + "com.example:app-compiler:1.2.3 :compiler:publishMavenPublicationToFlakeReleaseRepository\n", nil
 		},
 	}
 	return set
@@ -264,8 +264,69 @@ func TestLookupGradleNeedsEveryPublication(t *testing.T) {
 			t.Fatalf("%s publication was found without app-compiler", packageRegistryName(publication.registry, set.provider))
 		}
 	}
-	if want := "missing com.example:app-compiler:1.2.3"; !strings.Contains(output.String(), want) {
-		t.Fatalf("output = %q; want %q", output.String(), want)
+	if host, want := set.packages[0], []string{":compiler:publishMavenPublicationToFlakeReleaseRepository"}; !slices.Equal(host.publishTasks, want) {
+		t.Fatalf("Forgejo publish tasks = %q; want %q", host.publishTasks, want)
+	}
+	// The Central Portal publishes a deployment as a whole, so the build is published
+	// to it again.
+	if central := set.packages[1]; len(central.publishTasks) != 0 {
+		t.Fatalf("Maven Central publish tasks = %q; want none", central.publishTasks)
+	}
+	for _, want := range []string{
+		"Forgejo has only some of its publications, so only the missing ones are published: com.example:app-compiler:1.2.3",
+		"only some of its publications are there; missing com.example:app-compiler:1.2.3",
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("output = %q; want %q", output.String(), want)
+		}
+	}
+}
+
+func TestLookupGradlePublishesEveryPublicationWhenNoneArePublished(t *testing.T) {
+	server := useRegistryServer(t, nil)
+	listings := 0
+	set := gradleLookupSet(t, server, &listings)
+	if err := set.checkRegistries(); err != nil {
+		t.Fatal(err)
+	}
+	for _, publication := range set.packages {
+		if publication.served || len(publication.publishTasks) != 0 {
+			t.Fatalf("%s publication = served %t with publish tasks %q; want every publication published", packageRegistryName(publication.registry, set.provider), publication.served, publication.publishTasks)
+		}
+	}
+}
+
+func TestPartiallyPublishedGradleVersionPublishesOnlyTheMissingPublications(t *testing.T) {
+	server := useRegistryServer(t, map[string]string{
+		"/api/packages/owner/maven/com/example/app-runtime/1.2.3/app-runtime-1.2.3.pom": "<project/>",
+	})
+	listings := 0
+	set := gradleLookupSet(t, server, &listings)
+	set.packages = set.packages[:1]
+	set.releaseTag = parseReleaseTag("v1.2.3")
+	if err := set.checkRegistries(); err != nil {
+		t.Fatal(err)
+	}
+	var commands []commandOptions
+	set.commands = fakePackageCommandRunner{
+		requireFunc: func(string) error { return nil },
+		runFunc: func(options commandOptions) error {
+			commands = append(commands, options)
+			return nil
+		},
+	}
+	if err := set.publish(); err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) != 1 {
+		t.Fatalf("commands = %v; want one publish", commands)
+	}
+	args := commands[0].args
+	if !slices.Contains(args, ":compiler:publishMavenPublicationToFlakeReleaseRepository") || slices.Contains(args, ":runtime:publishMavenPublicationToFlakeReleaseRepository") || slices.Contains(args, "publishAllPublicationsToFlakeReleaseRepository") {
+		t.Fatalf("publish args = %q; want only app-compiler's publish task", args)
+	}
+	if !set.packages[0].published {
+		t.Fatal("publication was not marked published")
 	}
 }
 
@@ -324,15 +385,26 @@ func TestLookupGradleWarnsOnceWhenListingFails(t *testing.T) {
 }
 
 func TestParseGradlePublications(t *testing.T) {
-	publications, err := parseGradlePublications(gradlePublicationPrefix + "com.example:core:1.2.3\n" + gradlePublicationPrefix + "com.example:core:1.2.3\nnoise\n")
+	core := gradlePublicationPrefix + "com.example:core:1.2.3 :core:publishMavenPublicationToFlakeReleaseRepository\n"
+	publications, err := parseGradlePublications(core + core + "noise\n" + gradlePublicationPrefix + "com.example:bom:1.2.3 :publishBomPublicationToFlakeReleaseRepository\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []mavenCoordinates{{"com.example", "core", "1.2.3"}}; !slices.Equal(publications, want) {
+	want := []gradlePublication{
+		{mavenCoordinates{"com.example", "core", "1.2.3"}, ":core:publishMavenPublicationToFlakeReleaseRepository"},
+		{mavenCoordinates{"com.example", "bom", "1.2.3"}, ":publishBomPublicationToFlakeReleaseRepository"},
+	}
+	if !slices.Equal(publications, want) {
 		t.Fatalf("publications = %#v; want %#v", publications, want)
 	}
-	if _, err := parseGradlePublications(gradlePublicationPrefix + "com.example:core:null\n"); err == nil {
-		t.Fatal("publication without a version was accepted")
+	for _, line := range []string{
+		"com.example:core:null :core:publishMavenPublicationToFlakeReleaseRepository",
+		"com.example:core:1.2.3",
+		"com.example:core:1.2.3 publishMavenPublicationToFlakeReleaseRepository",
+	} {
+		if _, err := parseGradlePublications(gradlePublicationPrefix + line + "\n"); err == nil {
+			t.Fatalf("publication %q was accepted", line)
+		}
 	}
 }
 
