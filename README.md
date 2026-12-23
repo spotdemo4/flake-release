@@ -230,14 +230,32 @@ For each requested Nix package, flake-release evaluates `.#<package>.src` and lo
 | Gradle | `build.gradle` or `build.gradle.kts` |
 | Maven  | `pom.xml`                            |
 | npm    | `package.json`                       |
-| PyPI   | `pyproject.toml`                     |
+| PyPI   | `pyproject.toml`, or `*.whl` files   |
 | rebar3 | `rebar.config`                       |
 | Gleam  | `gleam.toml`                         |
 | Swift  | `Package.swift`                      |
 
 Manifest discovery is not recursive. Sources shared by multiple Nix package attributes with the same `sourceRoot` are published only once per package kind. Evaluated sources are copied in full to writable temporary staging directories before package tools run in the manifest's directory, so files outside `sourceRoot` remain available.
 
-Manifests that opt out of publishing are skipped: an npm `package.json` with `"private": true`, and a `Cargo.toml` that sets `publish = false`, only defines a workspace, or has a `publish` list without the registry's name: `flake-release` for the git host's registry, and `crates-io` for crates.io. For pypi.org, a project whose built metadata has the `Private :: Do Not Upload` classifier is skipped too. Any other discovered manifest must be publishable and match the release version, so opt out of publishing packages that are not meant for a registry. A Gradle build and a Maven `pom.xml` with the same coordinates in one source are rejected as duplicates for the same registry. A source with both `rebar.config` and `gleam.toml` is published to hex.pm once. When it has Gleam modules, `.gleam` files under `src`, it is published with Gleam only, since Gleam projects can only import the Gleam modules of a package Gleam published, while rebar3 and mix projects can build that package too. Otherwise it is published with rebar3 only, since the `gleam.toml` usually only lets Gleam build it as a path dependency.
+A PyPI source without a `pyproject.toml` can hold [prebuilt wheels](#prebuilt-wheels) instead. When it has both, the project is built from its `pyproject.toml` and the wheels are ignored.
+
+Manifests that opt out of publishing are skipped: an npm `package.json` with `"private": true`, and a `Cargo.toml` that sets `publish = false`, only defines a workspace, or has a `publish` list without the registry's name: `flake-release` for the git host's registry, and `crates-io` for crates.io. For pypi.org, a project whose distributions have the `Private :: Do Not Upload` classifier is skipped too. Any other discovered manifest must be publishable and match the release version, so opt out of publishing packages that are not meant for a registry. A Gradle build and a Maven `pom.xml` with the same coordinates in one source are rejected as duplicates for the same registry. A source with both `rebar.config` and `gleam.toml` is published to hex.pm once. When it has Gleam modules, `.gleam` files under `src`, it is published with Gleam only, since Gleam projects can only import the Gleam modules of a package Gleam published, while rebar3 and mix projects can build that package too. Otherwise it is published with rebar3 only, since the `gleam.toml` usually only lets Gleam build it as a path dependency.
+
+##### Prebuilt wheels
+
+A project with platform-specific wheels, such as an executable that Nix cross-compiles for each platform, can be published to PyPI from a package whose `src` is a derivation with the wheels at its root, or in its `sourceRoot`:
+
+```nix
+stdenvNoCC.mkDerivation {
+  pname = "example-pypi";
+  version = "1.2.3";
+  # example-1.2.3-py3-none-manylinux2014_x86_64.whl, example-1.2.3-py3-none-win_amd64.whl, …
+  src = wheels;
+  # …
+}
+```
+
+Every `*.whl` file there is published as it is, as one package, without building anything. Other files, such as source distributions, are ignored. The wheels must all have the same name and version, and are otherwise checked, looked up, and uploaded like distributions that flake-release builds.
 
 #### Tools and versions
 
@@ -255,7 +273,7 @@ Package ecosystem tools are used from `PATH` when available:
 
 A tool missing from `PATH` is built from the flake's `nixpkgs` input, or from the `nixpkgs` flake registry entry when the flake has no such input, along with the toolchain it needs (for example, `rustc` and a C compiler for `cargo`, or `python3` for `uv`), so the stock Docker action can publish packages too. Tools that can't be found or built are fatal instead of silently skipping publication.
 
-Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, and every built PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. A Gradle build, which may publish only its subprojects, is asked for the coordinates of its Maven publications with a task that flake-release adds through an init script, and a registry has the version once it has every one of them, on Maven Central too. A Gradle version that the git host's registry has only some of the publications of gets only the missing ones published, each with its own publish task, such as `:runtime:publishMavenPublicationToFlakeReleaseRepository`. Maven Central publishes each bundle as a whole, so it shouldn't have only some of them, and a Gradle version it has only some of is published to it again. A Maven project is looked up only at its own coordinates, even though `mvn deploy` also deploys the modules it lists, so a version whose root project the registry has counts as published even when some of its modules are missing. Each registry is asked through its own API:
+Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, and every PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. A Gradle build, which may publish only its subprojects, is asked for the coordinates of its Maven publications with a task that flake-release adds through an init script, and a registry has the version once it has every one of them, on Maven Central too. A Gradle version that the git host's registry has only some of the publications of gets only the missing ones published, each with its own publish task, such as `:runtime:publishMavenPublicationToFlakeReleaseRepository`. Maven Central publishes each bundle as a whole, so it shouldn't have only some of them, and a Gradle version it has only some of is published to it again. A Maven project is looked up only at its own coordinates, even though `mvn deploy` also deploys the modules it lists, so a version whose root project the registry has counts as published even when some of its modules are missing. Each registry is asked through its own API:
 
 | Registry         | Looked up through                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------ |
@@ -278,7 +296,7 @@ With `--dry-run` or `DRY_RUN=true`, nothing is written to a registry and old art
 - validates package metadata and versions
 - prepares Go and Swift archives
 - runs `cargo publish --dry-run` and `npm publish --dry-run`
-- builds and checks PyPI distributions with `twine check` or `uv publish --dry-run`
+- builds PyPI distributions, unless the source has prebuilt wheels, and checks them with `twine check` or `uv publish --dry-run`
 - builds Hex packages with `rebar3 hex build` and `rebar3 hex publish --dry-run`, or `gleam export hex-tarball`
 - generates Maven and Gradle registry authentication
 - builds, validates, and signs Maven Central bundles, so `MAVEN_CENTRAL_SIGNING_KEY` is required, but `MAVEN_CENTRAL_USERNAME` is not

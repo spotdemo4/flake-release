@@ -15,6 +15,9 @@ import (
 // pyPIPrivateClassifier marks a project that PyPI refuses to upload.
 const pyPIPrivateClassifier = "Private :: Do Not Upload"
 
+// pyPIWheelPattern matches the names of wheels.
+const pyPIWheelPattern = "*.whl"
+
 type pyPICoreMetadata struct {
 	name        string
 	version     string

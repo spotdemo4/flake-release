@@ -313,36 +313,23 @@ func pyPITool(set *packagePublicationSet, publication *packagePublication) (stri
 	return "uv", nil
 }
 
+// preflightPyPIPackage builds the package's distributions, or takes the wheels of a
+// source that holds them prebuilt, and checks them.
 func preflightPyPIPackage(set *packagePublicationSet, publication *packagePublication) error {
 	tool, err := pyPITool(set, publication)
 	if err != nil {
 		return err
 	}
 
-	artifactDir, err := os.MkdirTemp(set.temporaryDir, "pypi-")
-	if err != nil {
-		return err
-	}
-	buildArgs := []string{"-m", "build", "--outdir", artifactDir, publication.dir}
-	if tool == "uv" {
-		buildArgs = []string{"build", "--out-dir", artifactDir, publication.dir}
-	}
-	if err := set.commands.run(commandOptions{name: tool, args: buildArgs, dir: publication.dir}); err != nil {
-		return err
-	}
-	files, err := findFiles(artifactDir)
-	if err != nil {
-		return err
-	}
-	// uv also writes a .gitignore into the output directory.
 	var artifacts []string
-	for _, file := range files {
-		if isPyPIDistribution(file) {
-			artifacts = append(artifacts, file)
+	if filepath.Ext(publication.manifest) == filepath.Ext(pyPIWheelPattern) {
+		artifacts = matchingFiles(publication.dir, pyPIWheelPattern)
+		status("publishing prebuilt wheels: %d", len(artifacts))
+	} else {
+		artifacts, err = buildPyPIArtifacts(set, publication, tool)
+		if err != nil {
+			return err
 		}
-	}
-	if len(artifacts) == 0 {
-		return fmt.Errorf("python build produced no package artifacts")
 	}
 	metadata, err := pyPIArtifactIdentity(artifacts)
 	if err != nil {
@@ -364,6 +351,36 @@ func preflightPyPIPackage(set *packagePublicationSet, publication *packagePublic
 		checkArgs = []string{"publish", "--dry-run", "--trusted-publishing", "never", "--publish-url", registry}
 	}
 	return set.commands.run(commandOptions{name: tool, args: append(checkArgs, artifacts...), dir: publication.dir})
+}
+
+// buildPyPIArtifacts builds the publication's distributions with tool.
+func buildPyPIArtifacts(set *packagePublicationSet, publication *packagePublication, tool string) ([]string, error) {
+	artifactDir, err := os.MkdirTemp(set.temporaryDir, "pypi-")
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"-m", "build", "--outdir", artifactDir, publication.dir}
+	if tool == "uv" {
+		args = []string{"build", "--out-dir", artifactDir, publication.dir}
+	}
+	if err := set.commands.run(commandOptions{name: tool, args: args, dir: publication.dir}); err != nil {
+		return nil, err
+	}
+	files, err := findFiles(artifactDir)
+	if err != nil {
+		return nil, err
+	}
+	// uv also writes a .gitignore into the output directory.
+	var artifacts []string
+	for _, file := range files {
+		if isPyPIDistribution(file) {
+			artifacts = append(artifacts, file)
+		}
+	}
+	if len(artifacts) == 0 {
+		return nil, fmt.Errorf("python build produced no package artifacts")
+	}
+	return artifacts, nil
 }
 
 func publishPyPIPackage(set *packagePublicationSet, publication *packagePublication) error {

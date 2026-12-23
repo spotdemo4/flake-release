@@ -41,16 +41,48 @@ var packageManifests = map[packageKind]string{
 	packageSwift:  "Package.swift",
 }
 
+// packageManifestCandidates returns the file name patterns that a source root is searched
+// for to find a package of kind, in order of preference.
 func packageManifestCandidates(kind packageKind) []string {
 	switch kind {
 	case packageGradle:
 		return []string{"build.gradle", "build.gradle.kts"}
+	case packagePyPI:
+		return []string{packageManifests[packagePyPI], pyPIWheelPattern}
 	default:
 		if manifest, ok := packageManifests[kind]; ok {
 			return []string{manifest}
 		}
 		return nil
 	}
+}
+
+// findPackageManifest returns the path of the manifest in dir for a package of kind, or
+// an empty string when there is none.
+func findPackageManifest(dir string, kind packageKind) string {
+	for _, candidate := range packageManifestCandidates(kind) {
+		if files := matchingFiles(dir, candidate); len(files) > 0 {
+			return files[0]
+		}
+	}
+	return ""
+}
+
+// matchingFiles returns the paths of the files directly in dir whose names match
+// pattern, sorted by name. A directory that can't be read has none.
+func matchingFiles(dir string, pattern string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if matched, err := filepath.Match(pattern, entry.Name()); err == nil && matched && isFile(path) {
+			files = append(files, path)
+		}
+	}
+	return files
 }
 
 // packageRegistry is a registry that packages are published to. The zero value is the
@@ -97,9 +129,11 @@ type packagePublication struct {
 	registry packageRegistry
 	// root is the root of the package's src, which is the repository root when src is
 	// the repository, and source is the package's directory within it.
-	root      string
-	source    string
-	dir       string
+	root   string
+	source string
+	dir    string
+	// manifest is the file the package was discovered by, which for prebuilt PyPI
+	// wheels is the first wheel.
 	manifest  string
 	name      string
 	version   string
@@ -265,15 +299,8 @@ func preparePackagePublicationsWith(cfg config, provider releaseProvider, tag re
 
 		for _, target := range targets {
 			for _, kind := range target.kinds {
-				candidates := packageManifestCandidates(kind)
-				foundManifest := ""
-				for _, candidate := range candidates {
-					if isFile(filepath.Join(source, candidate)) {
-						foundManifest = candidate
-						break
-					}
-				}
-				if foundManifest == "" {
+				manifest := findPackageManifest(source, kind)
+				if manifest == "" {
 					continue
 				}
 				if skipHexKind(source, kind, target.kinds) {
@@ -297,7 +324,7 @@ func preparePackagePublicationsWith(cfg config, provider releaseProvider, tag re
 					root:        root,
 					source:      source,
 					dir:         dir,
-					manifest:    filepath.Join(dir, foundManifest),
+					manifest:    filepath.Join(dir, filepath.Base(manifest)),
 					nixPackages: []nixPackageVersion{nixVersion},
 				})
 			}
