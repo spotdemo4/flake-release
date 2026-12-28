@@ -137,7 +137,7 @@
           default = pkgs.trev.libs.mkGoModule (
             final: with pkgs.lib; {
               pname = "flake-release";
-              version = "0.55.0";
+              version = "0.56.0";
 
               src = fileset.toSource {
                 root = ./.;
