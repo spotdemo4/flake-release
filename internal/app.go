@@ -227,6 +227,10 @@ func Run(args []string) error {
 		return err
 	case runRelease:
 	}
+	ask, err := asksForConfirmation(cfg, isTerminal(os.Stdin), isTerminal(os.Stderr))
+	if err != nil {
+		return err
+	}
 	retain, err := parseArtifactRetention(cfg.deleteOldReleaseArtifacts)
 	if err != nil {
 		return err
@@ -368,6 +372,15 @@ func Run(args []string) error {
 	}
 	if err := resolvePathDependencies(prepared, sync.OnceValues(gitReachableReleaseTags)); err != nil {
 		return err
+	}
+
+	proceed, err := confirmReleases(cfg, provider, retain, prepared, nixPkgSrc, ask, os.Stdin)
+	if err != nil {
+		return err
+	}
+	if !proceed {
+		info("aborted")
+		return nil
 	}
 
 	return publishReleases(cfg, prepared, func(ready preparedRelease, unpublished func(packagePublication) []string) error {

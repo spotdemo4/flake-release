@@ -168,8 +168,18 @@ type nixSource struct {
 	subdir string
 }
 
+// nixSources caches the sources found by nixPkgSrc, which several steps of a run need.
+var nixSources = map[string]nixSource{}
+
 func nixPkgSrc(pkg string) (nixSource, error) {
-	return nixPkgSrcWithCapture(pkg, nixCapture)
+	if source, ok := nixSources[pkg]; ok {
+		return source, nil
+	}
+	source, err := nixPkgSrcWithCapture(pkg, nixCapture)
+	if err == nil && source.root != "" {
+		nixSources[pkg] = source
+	}
+	return source, err
 }
 
 func nixPkgSrcWithCapture(pkg string, capture func(...string) (string, error)) (nixSource, error) {

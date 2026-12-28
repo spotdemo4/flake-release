@@ -49,6 +49,27 @@ flake-release --version
 
 Packages are flake attribute paths such as `packages.x86_64-linux.server`. If a package isn't found, the current system is inserted after its first attribute, so `packages.server.x86_64-unknown-linux-musl` resolves to `packages.x86_64-linux.server.x86_64-unknown-linux-musl` on `x86_64-linux`.
 
+### Release plan
+
+Before publishing anything, flake-release prints a plan of what it releases and where. When run in a terminal, it then asks for confirmation, and any answer but `y` or `yes` aborts:
+
+```text
+Release plan
+v1.2.3 to https://trev.zip/llc/app
+|-- packages.x86_64-linux.default (linux/amd64)
+|   |-- release artifact
+|   |-- cargo package app@1.2.3 to crates.io (already published)
+|   `-- cargo package to Forgejo at https://trev.zip/api/packages/llc/cargo/ (missing PACKAGE_REGISTRY_TOKEN)
+`-- images.x86_64-linux.default (linux/amd64)
+    `-- container image to trev.zip/llc/app:1.2.3
+
+Would you like to proceed? [y/N]
+```
+
+- Packages and container images that their registry already has are marked `already published`, or `partly published` when it has only some of a version's PyPI distributions or Gradle publications, and [aren't published again](#tools-and-versions). The plan says so when a registry can't be asked, such as with a wrong token. Each registry is asked again just before a release publishes. The plan doesn't look up the release or its artifacts, which are also skipped when they exist, nor packages in registries that aren't enabled.
+- Lines in red can't be released, usually until the [environment variables](#environment) they name are set. They include every package manifest found in the selected sources that could be published to a [registry](#package-publishing) that isn't enabled, unless the manifest opts out of publishing. Everything else is still released, except that nothing can be released without `GIT_TOKEN`, so the run fails after printing the plan.
+- Dry runs, CI jobs, which are detected by the `CI` variable or an Actions environment, and runs whose standard input isn't a terminal print the plan and continue without asking. When only standard error is redirected, as in `flake-release 2>log`, the question couldn't be seen, so the run fails before doing anything. Redirect standard input too, as in `flake-release 2>log </dev/null`, to release without asking.
+
 ### Environment
 
 | Variable                          | Description                                                                          | Default                                                     | Example                        |

@@ -374,31 +374,39 @@ func preparePackagePublicationsWith(cfg config, provider releaseProvider, tag re
 	return set, nil
 }
 
-// skipHexKind reports whether a source with both rebar.config and gleam.toml should not
-// be published as kind, since one package can only be published to Hex once. A source
-// with Gleam modules is published with Gleam, since a rebar3 package's Gleam modules
-// can't be imported by Gleam projects, while Gleam's package also builds with rebar3
-// and mix. Otherwise the gleam.toml usually only lets Gleam build the rebar3 project
-// as a path dependency, so it is published with rebar3.
+// skipHexKind reports whether a source should not be published as kind, as explained by
+// hexKindSkipReason, and logs why.
 func skipHexKind(source string, kind packageKind, kinds []packageKind) bool {
+	reason := hexKindSkipReason(source, kind, kinds)
+	if reason != "" {
+		status("%s", reason)
+	}
+	return reason != ""
+}
+
+// hexKindSkipReason returns why a source with both rebar.config and gleam.toml should not
+// be published as kind, or "" when it should, since one package can only be published to
+// Hex once. A source with Gleam modules is published with Gleam, since a rebar3 package's
+// Gleam modules can't be imported by Gleam projects, while Gleam's package also builds
+// with rebar3 and mix. Otherwise the gleam.toml usually only lets Gleam build the rebar3
+// project as a path dependency, so it is published with rebar3.
+func hexKindSkipReason(source string, kind packageKind, kinds []packageKind) string {
 	if kind != packageGleam && kind != packageRebar3 {
-		return false
+		return ""
 	}
 	for _, other := range []packageKind{packageGleam, packageRebar3} {
 		if !slices.Contains(kinds, other) || !isFile(filepath.Join(source, packageManifests[other])) {
-			return false
+			return ""
 		}
 	}
 	gleamModules := hasGleamModules(source)
 	switch {
 	case kind == packageGleam && !gleamModules:
-		status("gleam.toml is next to rebar.config without Gleam modules in src; publishing with rebar3 only")
-		return true
+		return "gleam.toml is next to rebar.config without Gleam modules in src; publishing with rebar3 only"
 	case kind == packageRebar3 && gleamModules:
-		status("rebar.config is next to gleam.toml with Gleam modules in src; publishing with Gleam only")
-		return true
+		return "rebar.config is next to gleam.toml with Gleam modules in src; publishing with Gleam only"
 	default:
-		return false
+		return ""
 	}
 }
 
@@ -772,29 +780,45 @@ func selectPackageTargets(cfg config, provider releaseProvider) ([]packageTarget
 	return append(targets, publicPackageTargets(cfg)...), explicit, nil
 }
 
+// publicRegistries are the public registries and the package kinds published to each.
+var publicRegistries = []packageTarget{
+	{registry: registryCratesIO, kinds: []packageKind{packageCargo}},
+	{registry: registryNPMJS, kinds: []packageKind{packageNPM}},
+	{registry: registryPyPI, kinds: []packageKind{packagePyPI}},
+	{registry: registryMavenCentral, kinds: []packageKind{packageGradle, packageMaven}},
+	{registry: registryPkgGoDev, kinds: []packageKind{packageGo}},
+	{registry: registryHexPM, kinds: []packageKind{packageGleam, packageRebar3}},
+}
+
 // publicPackageTargets returns the public registries enabled by their tokens, by
 // trusted publishing, or for pkg.go.dev, which needs no credentials, by PKG_GO_DEV_PUBLISHING.
 func publicPackageTargets(cfg config) []packageTarget {
 	var targets []packageTarget
-	if cfg.cratesIOToken != "" {
-		targets = append(targets, packageTarget{registry: registryCratesIO, kinds: []packageKind{packageCargo}})
-	}
-	if cfg.npmjsToken != "" || cfg.npmjsTrustedPublishing {
-		targets = append(targets, packageTarget{registry: registryNPMJS, kinds: []packageKind{packageNPM}})
-	}
-	if cfg.pypiToken != "" || cfg.pypiTrustedPublishing {
-		targets = append(targets, packageTarget{registry: registryPyPI, kinds: []packageKind{packagePyPI}})
-	}
-	if cfg.mavenCentralToken != "" {
-		targets = append(targets, packageTarget{registry: registryMavenCentral, kinds: []packageKind{packageGradle, packageMaven}})
-	}
-	if cfg.pkgGoDevPublishing {
-		targets = append(targets, packageTarget{registry: registryPkgGoDev, kinds: []packageKind{packageGo}})
-	}
-	if cfg.hexPMToken != "" {
-		targets = append(targets, packageTarget{registry: registryHexPM, kinds: []packageKind{packageGleam, packageRebar3}})
+	for _, target := range publicRegistries {
+		if publicRegistryEnabled(cfg, target.registry) {
+			targets = append(targets, target)
+		}
 	}
 	return targets
+}
+
+func publicRegistryEnabled(cfg config, registry packageRegistry) bool {
+	switch registry {
+	case registryCratesIO:
+		return cfg.cratesIOToken != ""
+	case registryNPMJS:
+		return cfg.npmjsToken != "" || cfg.npmjsTrustedPublishing
+	case registryPyPI:
+		return cfg.pypiToken != "" || cfg.pypiTrustedPublishing
+	case registryMavenCentral:
+		return cfg.mavenCentralToken != ""
+	case registryPkgGoDev:
+		return cfg.pkgGoDevPublishing
+	case registryHexPM:
+		return cfg.hexPMToken != ""
+	default:
+		return false
+	}
 }
 
 // selectPackageKinds returns the package kinds to discover. The deprecated

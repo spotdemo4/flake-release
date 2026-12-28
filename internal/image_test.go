@@ -3,6 +3,7 @@ package flakerelease
 import (
 	"io"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -294,4 +295,27 @@ func pushTestImage(t *testing.T, cfg config, repository string, tag string, plat
 		t.Fatal(err)
 	}
 	return v1.Descriptor{MediaType: mediaType, Digest: digest, Size: size, Platform: &platform}
+}
+
+func TestLookupImage(t *testing.T) {
+	cfg := testImageRegistry(t)
+	pushTestImage(t, cfg, "owner/repo", "1.2.3-amd64", v1.Platform{OS: "linux", Architecture: "amd64"}, nil)
+	for reference, want := range map[[2]string]bool{
+		{"owner/repo", "1.2.3-amd64"}:  true,
+		{"owner/repo", "1.2.4-amd64"}:  false,
+		{"owner/other", "1.2.3-amd64"}: false,
+	} {
+		if got, err := lookupImage(cfg, reference[0], reference[1]); err != nil || got != want {
+			t.Errorf("lookupImage(%q) = %t, %v; want %t", reference, got, err, want)
+		}
+	}
+
+	unauthorized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(unauthorized.Close)
+	cfg.containerRegistry = strings.TrimPrefix(unauthorized.URL, "http://")
+	if exists, err := lookupImage(cfg, "owner/repo", "1.2.3-amd64"); err == nil || exists {
+		t.Errorf("lookupImage() = %t, %v; want an error from a registry that refuses access", exists, err)
+	}
 }

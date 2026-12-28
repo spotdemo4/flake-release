@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/docker/distribution/registry/api/errcode"
+	v2 "github.com/docker/distribution/registry/api/v2"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.podman.io/image/v5/copy"
@@ -157,6 +159,22 @@ func imageExists(cfg config, repository string, tag string, arch string) bool {
 
 	_, err := inspectImage(cfg, repository, tag+"-"+arch)
 	return err == nil
+}
+
+// lookupImage reports whether the registry has the image, or why it can't tell.
+func lookupImage(cfg config, repository string, tag string) (bool, error) {
+	_, err := inspectImage(cfg, repository, tag)
+	if err == nil {
+		return true, nil
+	}
+	var coder errcode.ErrorCoder
+	if errors.As(err, &coder) {
+		switch coder.ErrorCode() {
+		case v2.ErrorCodeManifestUnknown, v2.ErrorCodeNameUnknown:
+			return false, nil
+		}
+	}
+	return false, err
 }
 
 func imageTagMatchesVersion(tag string, version string) bool {
