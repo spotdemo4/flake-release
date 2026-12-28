@@ -93,6 +93,9 @@
             packages = with pkgs; [
               trev.renovate
               trev.go # go mod tidy
+              # gomodUpdateImportPaths runs `mod upgrade` on major updates. Renovate
+              # installs mod into its own GOPATH, which is not on PATH
+              mod
             ];
           };
 

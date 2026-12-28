@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   label:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     permissions:
       contents: read
       issues: write

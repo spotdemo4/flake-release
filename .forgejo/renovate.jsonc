@@ -11,6 +11,7 @@
 
   // repository
   "extends": ["config:recommended"],
+  "semanticCommits": "enabled",
   "addLabels": ["dep"],
   "prHourlyLimit": 0,
   "nix": {

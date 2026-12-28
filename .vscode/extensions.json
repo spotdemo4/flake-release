@@ -1,5 +1,6 @@
 {
   "recommendations": [
+    "mkhl.direnv",
     "golang.go",
     "jnoortheen.nix-ide",
     "oxc.oxc-vscode",
