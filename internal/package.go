@@ -144,6 +144,9 @@ type packagePublication struct {
 	name      string
 	version   string
 	artifacts []string
+	// runtimeNames are the names of the packages that a .NET tool's project may be packed
+	// into for its runtimes, which are only certain once it is packed.
+	runtimeNames []string
 	// nixPackages are the flake packages built from this source.
 	nixPackages []nixPackageVersion
 	// publishArgs are extra arguments for the registry's publish command.
@@ -610,6 +613,8 @@ func (set *packagePublicationSet) publish() error {
 		case publication.served:
 			status("already published; skipping publish")
 			publication.published = true
+			// An earlier run may have failed to link it.
+			set.linkRepository(publication)
 			continue
 		case publication.staged != nil:
 			// Approving the staged release publishes it, so it is linked.
@@ -637,6 +642,7 @@ func (set *packagePublicationSet) publish() error {
 			set.stage(publication, staged)
 		}
 		publication.published = true
+		set.linkRepository(publication)
 	}
 	return nil
 }

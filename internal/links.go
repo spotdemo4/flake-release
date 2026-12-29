@@ -149,20 +149,16 @@ func (set *packagePublicationSet) releaseLink(publication packagePublication) re
 
 // hostPackageURL returns the git host's web page for a package, or "" when it is unknown.
 func (set *packagePublicationSet) hostPackageURL(publication packagePublication) string {
-	name, version := publication.name, publication.version
+	name := publication.name
 	group, artifact, _ := strings.Cut(name, ":")
 	owner := set.cfg.packageRegistryOwner
 	switch set.provider {
 	case releaseGitea, releaseForgejo:
-		switch publication.kind {
-		case packageGradle:
+		if publication.kind == packageGradle {
 			return giteaPackagesURL(set.cfg.packageRegistryURL, owner) + "?" + url.Values{"type": {"maven"}, "q": {group}}.Encode()
-		case packagePyPI:
-			name = normalizePyPIName(name)
-		case packageNuGet:
-			version = normalizeNuGetVersion(version)
 		}
-		return giteaPackageURL(set.cfg.packageRegistryURL, owner, string(publication.kind), name, version)
+		pkg := newHostPackage(publication.kind, name, publication.version)
+		return giteaPackageURL(set.cfg.packageRegistryURL, owner, pkg.kind, pkg.name, pkg.version)
 	case releaseGitHub:
 		// Packages are linked to the repository they are published from, which shares their owner.
 		repo, err := parseRepository(set.cfg.gitRepository)

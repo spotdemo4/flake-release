@@ -87,6 +87,10 @@ type nuGetEvaluation struct {
 		PackageVersion   string `json:"PackageVersion"`
 		IsPackable       string `json:"IsPackable"`
 		TargetFrameworks string `json:"TargetFrameworks"`
+		PackAsTool       string `json:"PackAsTool"`
+		// ToolRuntimes takes precedence over Runtimes.
+		ToolRuntimes string `json:"ToolPackageRuntimeIdentifiers"`
+		Runtimes     string `json:"RuntimeIdentifiers"`
 	} `json:"Properties"`
 	Items struct {
 		PackageReference []struct {
@@ -163,7 +167,28 @@ func preflightNuGetPackage(set *packagePublicationSet, publication *packagePubli
 	publication.version = version
 	// Package IDs are case-insensitive.
 	publication.manifestName = strings.ToLower(id)
+	publication.runtimeNames = nuGetToolRuntimeNames(id, evaluations)
 	return readNuGetDependencies(set, publication, evaluations)
+}
+
+// nuGetToolRuntimeNames returns the IDs that the .NET SDK gives the packages of a tool's
+// runtimes, or none when the project isn't a tool. Not every one has to exist: SDKs
+// before .NET 10 don't pack them, and some runtimes may only be for the tool's shims.
+func nuGetToolRuntimeNames(id string, evaluations []nuGetEvaluation) []string {
+	var names []string
+	for _, evaluation := range evaluations {
+		properties := evaluation.Properties
+		if !strings.EqualFold(properties.PackAsTool, "true") {
+			continue
+		}
+		for runtime := range strings.SplitSeq(firstNonEmpty(properties.ToolRuntimes, properties.Runtimes), ";") {
+			name := id + "." + strings.TrimSpace(runtime)
+			if strings.TrimSpace(runtime) != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // packable reports whether dotnet can pack the project. IsPackable is empty for projects
@@ -278,6 +303,7 @@ func evaluateNuGetProject(set *packagePublicationSet, publication *packagePublic
 		"msbuild", project, "-nologo",
 		"-property:Configuration=Release",
 		"-getProperty:PackageId", "-getProperty:PackageVersion", "-getProperty:IsPackable", "-getProperty:TargetFrameworks",
+		"-getProperty:PackAsTool", "-getProperty:ToolPackageRuntimeIdentifiers", "-getProperty:RuntimeIdentifiers",
 		"-getItem:PackageReference", "-getItem:ProjectReference",
 	}
 	if framework != "" {

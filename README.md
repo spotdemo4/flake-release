@@ -208,6 +208,14 @@ Swift packages are published to the [Swift package registry](https://forgejo.org
 - A .NET tool with a package for each runtime is published with all of them, its own package last.
 - GitHub links a package to the repository in the project's `RepositoryUrl`, so set it to the repository's URL.
 
+On Forgejo and Gitea, each package is linked to `GIT_REPOSITORY` once it is published, so that it is listed on the repository's Packages tab. A version that is [already published](#tools-and-versions) is linked too, so rerunning a release links the packages of an earlier one.
+
+- A package that is already linked keeps its link, even to another repository.
+- The user of `PACKAGE_REGISTRY_TOKEN` needs write access to the repository's packages. Failing to link a package only warns, since it is already published.
+- A package can only be linked to a repository with the same owner on the same server, so nothing is linked when `PACKAGE_REGISTRY_OWNER` or `PACKAGE_REGISTRY_URL` points elsewhere.
+- Every publication of a Gradle build is linked, but of a Maven project only its root `pom.xml` coordinates, and not the modules it lists.
+- Container images aren't linked by flake-release. Forgejo links them itself, by their `org.opencontainers.image.source` label or their name.
+
 Packages can also be published to [public registries](#public-registries), independently of the git host's registry.
 
 `PACKAGE_REGISTRY_TOKEN` never falls back to `GIT_TOKEN`, so publishing stays opt-in. On GitHub, the workflow's `GITHUB_TOKEN` can be passed as `PACKAGE_REGISTRY_TOKEN` when the job has `packages: write` and publishes to packages owned by or linked to the workflow's repository; publishing to another owner or repository requires a personal access token (classic) with `write:packages`. Forgejo and Gitea Actions tokens can't write packages, so they need a dedicated token with package write access. `PACKAGE_REGISTRY_USERNAME` defaults to `GIT_ACTOR`; Forgejo and Gitea require it for PyPI Basic authentication. Container registry credentials remain separate under `CONTAINER_REGISTRY_USERNAME` and `CONTAINER_REGISTRY_PASSWORD`.
