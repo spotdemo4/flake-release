@@ -53,6 +53,7 @@ func (execPackageCommandRunner) capture(options commandOptions) (string, error) 
 var nixCommandPackages = map[string][]string{
 	"apksigner": {"apksigner"},
 	"cargo":     {"cargo", "rustc", "stdenv.cc"},
+	"dotnet":    {"dotnet-sdk"},
 	"escript":   {"beamPackages.erlang"},
 	"gleam":     {"gleam", "beamPackages.erlang", "rebar3"},
 	"go":        {"go"},

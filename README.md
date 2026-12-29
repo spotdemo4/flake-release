@@ -16,7 +16,7 @@ Generates release artifacts for packages in a nix flake:
 - shell scripts in the `out` and `bin` outputs are patched to find bundled files relative to themselves and other nix store programs through `PATH`
 - Linux packages whose `meta.mainProgram` is a script rather than a native binary can be bundled into an AppImage when explicitly enabled
 - packages whose outputs contain only an `.AppImage`, `.apk`, `.aab`, or already compressed archive upload that file as is; Android packages are named without a platform, such as `app_1.2.3.apk`, since they don't run on the system that built them, and APKs without a signature, which Android won't install, are [signed](#apk-signing) when a keystore is set and named `app_1.2.3_unsigned.apk` otherwise
-- Go, Cargo, npm, PyPI, Maven, Gradle, rebar3, Gleam, and Swift packages can be published from package source manifests, to the git host's package registry and to crates.io, npmjs.com, pypi.org, Maven Central, pkg.go.dev, and hex.pm
+- Go, Cargo, npm, PyPI, Maven, Gradle, rebar3, Gleam, Swift, and NuGet packages can be published from package source manifests, to the git host's package registry and to crates.io, npmjs.com, pypi.org, Maven Central, pkg.go.dev, hex.pm, and nuget.org
 
 Packages are built and published in order of their platform's distance from the runner, so a slow cross-compiled build doesn't hold up the rest of the release: native packages and container images first, then [package registries](#package-publishing), then packages for another architecture on the same OS, another OS, and finally another OS and architecture. Container image destinations are validated before anything is built, and the combined image manifest is updated once every image is uploaded.
 
@@ -34,7 +34,7 @@ Once everything is published, a `## Packages` section is added to the release de
 
 - Container images in the git host's default registry link to the image's page on the host: on GitHub, `https://github.com/{owner}/{repo}/pkgs/container/{name}`, and on Forgejo and Gitea, `{server}/{owner}/-/packages/container/{name}/{version}`. Images in any other registry are listed without a link.
 - On Forgejo and Gitea, packages link to `{PACKAGE_REGISTRY_URL}/{owner}/-/packages/{type}/{name}/{version}`.
-- On github.com, npm and Maven packages link to `https://github.com/{owner}/{repo}/pkgs/{type}/{name}`, which is the page for packages linked to the repository they are published from. They are listed without a link when `PACKAGE_REGISTRY_OWNER` or `PACKAGE_REGISTRY_URL` points elsewhere.
+- On github.com, npm, Maven, and NuGet packages link to `https://github.com/{owner}/{repo}/pkgs/{type}/{name}`, which is the page for packages linked to the repository they are published from. They are listed without a link when `PACKAGE_REGISTRY_OWNER` or `PACKAGE_REGISTRY_URL` points elsewhere.
 - Packages published to [public registries](#public-registries) link to their version's page, such as `https://crates.io/crates/{name}/{version}`.
 - A Gradle build may publish only its subprojects, so Gradle packages are listed by group as `group:*:version`. They link to the group's packages on Forgejo, Gitea, and Maven Central, and are listed without a link on GitHub.
 
@@ -102,6 +102,9 @@ Would you like to proceed? [y/N]
 | PKG_GO_DEV_PUBLISHING             | Enables [publishing](#public-registries) Go modules to pkg.go.dev                    | `false`                                                     | `true`                         |
 | HEXPM_TOKEN                       | hex.pm API key; enables publishing to hex.pm                                         |                                                             |                                |
 | HEXPM_STAGED_TIMEOUT              | How long to wait for approval of a [staged release](#staged-releases) on hex.pm      | don't wait                                                  | `30m`                          |
+| NUGET_TOKEN                       | nuget.org API key; enables publishing to nuget.org                                   |                                                             |                                |
+| NUGET_TRUSTED_PUBLISHING          | Publish to nuget.org with [trusted publishing](#trusted-publishing) instead          | `false`                                                     | `true`                         |
+| NUGET_USERNAME                    | nuget.org user who created the trusted publishing policy; required with it           |                                                             | `spotdemo4`                    |
 | ANDROID_SIGNING_KEYSTORE          | Base64-encoded JKS or PKCS#12 keystore; enables [APK signing](#apk-signing)          |                                                             |                                |
 | ANDROID_SIGNING_KEYSTORE_PASSWORD | Password for `ANDROID_SIGNING_KEYSTORE`                                              |                                                             |                                |
 | ANDROID_SIGNING_KEY_ALIAS         | Alias of the signing key; required when the keystore holds several keys              | the keystore's only key                                     | `release`                      |
@@ -165,7 +168,7 @@ When no packages are selected and the flake provides none for the current system
 
 Every release in a run is prepared before anything is published: package metadata, versions, and tag namespaces are validated, changelogs are written, and container image destinations are checked. Registry dry runs and package builds, such as `cargo publish --dry-run`, `npm ci`, and Maven Central bundles, run just before each release publishes, since they may need packages that an earlier release in the same run publishes.
 
-Releases are published in the order their tags are resolved, except that a release follows the releases it depends on: those publishing a Cargo dependency, an npm dependency, peer dependency or optional dependency, a Go module requirement, a Gleam or rebar3 dependency, which may be a package of either, or a Swift registry dependency, of one of its packages. When a release fails, the releases that depend on it are skipped, while unrelated releases are still published, and the run fails. A summary lists each release as released, failed, or skipped.
+Releases are published in the order their tags are resolved, except that a release follows the releases it depends on: those publishing a Cargo dependency, an npm dependency, peer dependency or optional dependency, a Go module requirement, a Gleam or rebar3 dependency, which may be a package of either, a Swift registry dependency, or a .NET package or project reference, of one of its packages. When a release fails, the releases that depend on it are skipped, while unrelated releases are still published, and the run fails. A summary lists each release as released, failed, or skipped.
 
 #### Scoped release tags
 
@@ -181,13 +184,13 @@ Container images append the namespace to the repository path and use the version
 
 Package publishing is enabled by setting `PACKAGE_REGISTRY_TOKEN`. Every package manifest discovered in the selected sources is then published, limited to the kinds the registry host supports:
 
-| Registry host | Go  | Cargo | Gradle | Maven | npm | PyPI | Swift |
-| ------------- | --- | ----- | ------ | ----- | --- | ---- | ----- |
-| Forgejo       | yes | yes   | yes    | yes   | yes | yes  | yes   |
-| Gitea         | yes | yes   | yes    | yes   | yes | yes  | yes   |
-| GitHub        | no  | no    | yes    | yes   | yes | no   | no    |
+| Registry host | Go  | Cargo | Gradle | Maven | npm | NuGet | PyPI | Swift |
+| ------------- | --- | ----- | ------ | ----- | --- | ----- | ---- | ----- |
+| Forgejo       | yes | yes   | yes    | yes   | yes | yes   | yes  | yes   |
+| Gitea         | yes | yes   | yes    | yes   | yes | yes   | yes  | yes   |
+| GitHub        | no  | no    | yes    | yes   | yes | yes   | no   | no    |
 
-Forgejo and Gitea use `GIT_SERVER_URL` by default. GitHub npm uses `https://npm.pkg.github.com` and GitHub Maven/Gradle use `https://maven.pkg.github.com/{owner}/{repo}` by default. `PACKAGE_REGISTRY_URL` overrides these defaults. GitHub npm packages must be published under the `PACKAGE_REGISTRY_OWNER` scope, so the staged `package.json` name is rewritten to `@owner/name`, adding the scope to an unscoped name or replacing a different scope; the name itself must be lowercase.
+Forgejo and Gitea use `GIT_SERVER_URL` by default. GitHub npm uses `https://npm.pkg.github.com` and GitHub Maven/Gradle use `https://maven.pkg.github.com/{owner}/{repo}` by default, and GitHub NuGet uses `https://nuget.pkg.github.com/{owner}`. `PACKAGE_REGISTRY_URL` overrides these defaults. GitHub npm packages must be published under the `PACKAGE_REGISTRY_OWNER` scope, so the staged `package.json` name is rewritten to `@owner/name`, adding the scope to an unscoped name or replacing a different scope; the name itself must be lowercase.
 
 Swift packages are published to the [Swift package registry](https://forgejo.org/docs/latest/user/packages/swift/) as `{scope}.{name}`, where the scope is `PACKAGE_REGISTRY_OWNER` and the name is the one `Package.swift` passes to `Package(name:)`, so a package can be added with `.package(id: "owner.MyLibrary", from: "1.2.3")`. SwiftPM can also use a package straight from its repository, but only when `Package.swift` is at the root of the repository and its tag is unscoped, so the registry is the only way to use a package of a monorepo by version.
 
@@ -195,6 +198,15 @@ Swift packages are published to the [Swift package registry](https://forgejo.org
 - `Package.swift` is read rather than evaluated, so its name must be a string literal, as in `Package(name: "MyLibrary", ...)`, and every `Package(name:)` in it, such as in `#if` branches, must pass the same one. Comments are ignored. Dependencies on other packages in the run are read from `.package(id:)` entries the same way.
 - The package's directory in its `src` is archived as it is into a zip with a single top-level directory, as `swift package archive-source` does, so it holds exactly what `src` does: for a flake's own source, the files Git tracks. A `package-metadata.json` next to `Package.swift`, which `swift package-registry publish` reads by default, is sent as the release's metadata, such as its description, author, and repository URLs.
 - Forgejo drops a version's prerelease and build metadata, so that `1.2.3-rc.1` would be published as `1.2.3`, and Swift packages with such versions fail the run on Forgejo. Gitea keeps them.
+
+.NET projects are published as [NuGet packages](https://learn.microsoft.com/en-us/nuget/what-is-nuget), which are built with `dotnet pack` in the `Release` configuration:
+
+- The package's ID and version are the project's `PackageId` and `PackageVersion`, as MSBuild evaluates them, so they can come from a `Directory.Build.props` in the package's `src`. A project that sets no version, such as one that only gets it from `buildDotnetModule`, is packed with the release's version. That version also applies to the projects it references that set none, so a referenced project that is released with a version of its own must set it.
+- A source root can have one packable project; others next to it, such as a test project, are ignored. The package depends on the packages of the projects it references with `ProjectReference`, so release those too. A release follows the releases of the packages and projects it references, including those that referenced projects reference.
+- Packages that `PackageReference` needs are restored from the sources in the project's own `nuget.config`, or from nuget.org without one. List the git host's registry there, with credentials if it needs them, to use packages from it.
+- A symbol package (`.snupkg`), which a project builds with `IncludeSymbols`, is pushed after its package. GitHub doesn't accept symbol packages, so they are skipped there. A symbol package that is refused only warns, since its package is already published.
+- A .NET tool with a package for each runtime is published with all of them, its own package last.
+- GitHub links a package to the repository in the project's `RepositoryUrl`, so set it to the repository's URL.
 
 Packages can also be published to [public registries](#public-registries), independently of the git host's registry.
 
@@ -212,6 +224,7 @@ Each public registry is enabled by its own token, [trusted publishing](#trusted-
 | Maven Central | Gradle, Maven | `MAVEN_CENTRAL_TOKEN`                       | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_SIGNING_KEY` |
 | pkg.go.dev    | Go            | `PKG_GO_DEV_PUBLISHING`                     |                                                       |
 | hex.pm        | rebar3, Gleam | `HEXPM_TOKEN`                               |                                                       |
+| nuget.org     | NuGet         | `NUGET_TOKEN` or `NUGET_TRUSTED_PUBLISHING` | `NUGET_USERNAME` for trusted publishing               |
 
 - crates.io: a Cargo `publish` list must include `crates-io`, or the package is skipped for crates.io. Cargo calls the git host's registry `flake-release`, so a `publish` list must include `flake-release` to publish there too.
 - npmjs.com: the token needs write access to the package and must be able to publish without two-factor authentication, such as a granular access token with 2FA bypass. Scoped packages are published with `--access public` unless `package.json` sets `publishConfig.access`, and the name is never rewritten to an owner scope.
@@ -224,6 +237,8 @@ Each public registry is enabled by its own token, [trusted publishing](#trusted-
 
   rebar3 has no path dependencies, but a rebar3 package in a monorepo builds against another package in the repository by requiring it by its bare name in its `rebar.config`, `{deps, [a]}`, and linking it from `_checkouts`, such as `_checkouts/a -> ../../a`, which rebar3 builds instead of fetching it. flake-release treats such a dependency like a Gleam path dependency, with the directory the link points to as its path: in the staged `rebar.config`, the bare name becomes a requirement on Hex from the version another release in the same run publishes, or the version already released from that directory, up to the next major version, such as `{a, ">= 1.2.3 and < 2.0.0"}` (with `{pkg, Name}` when the checkout's `.app.src` sets a `pkg_name`), and the link is removed from the staged `_checkouts`, so rebar3 takes the dependency from hex.pm. The rest of `rebar.config`, comments included, is kept as it is. A link must be relative and stay in the package's `src`, as the release is built from that. A directory in `_checkouts`, rather than a link, is left alone, as is a dependency with a requirement of its own, `{a, "~> 1.2"}`, which keeps it. Every Hex dependency in the top-level `deps`, but not those of profiles, orders the release after a release that publishes it.
 
+- nuget.org: the token is an [API key](https://learn.microsoft.com/en-us/nuget/nuget-org/publish-a-package#create-an-api-key) with a push scope for the package. nuget.org validates a version before serving it, which usually takes less than 15 minutes, and flake-release doesn't wait for that, except when a later release in the same run has a `PackageReference` to the package. Then it waits up to 30 minutes, and otherwise skips the dependent release, which a rerun publishes. A rerun while nuget.org still validates a version fails with a conflict, since nuget.org doesn't list the version yet.
+
 ##### Staged releases
 
 hex.pm holds a release published with an API key as a [staged release](https://hex.pm/docs/publish#staged-publishing) until a package maintainer with two-factor authentication approves it on the dashboard, and the release expires after seven days if no one does. Nothing in CI can approve it. A new package's first release is always staged, since hex.pm requires approval for new public packages by default, and the setting only exists once the package does. A full owner can turn staged publishing off under the package's Settings › Staged publishing, so that later releases from CI go out at once. That gives up the protection approval gives against a leaked CI key. During an incident, hex.pm can also require approval for every public package published with a key, whatever the package's setting.
@@ -234,9 +249,9 @@ Set `HEXPM_STAGED_TIMEOUT` to a duration, such as `30m`, to wait for approval in
 
 ##### Trusted publishing
 
-npmjs.com and pypi.org can authenticate with [trusted publishing](https://docs.pypi.org/trusted-publishers/) instead of a long-lived token: set `NPMJS_TRUSTED_PUBLISHING` or `PYPI_TRUSTED_PUBLISHING` to `true` and leave the registry's token unset. The release job needs the `id-token: write` permission, and the package must have a trusted publisher configured for the repository and workflow ([npm](https://docs.npmjs.com/trusted-publishers), [PyPI](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)). Both registries only trust the OIDC issuers of specific CI providers, such as GitHub Actions, and not Forgejo's, so use a token there.
+npmjs.com, pypi.org, and nuget.org can authenticate with [trusted publishing](https://docs.pypi.org/trusted-publishers/) instead of a long-lived token: set `NPMJS_TRUSTED_PUBLISHING`, `PYPI_TRUSTED_PUBLISHING`, or `NUGET_TRUSTED_PUBLISHING` to `true` and leave the registry's token unset. The release job needs the `id-token: write` permission, and the package must have a trusted publisher configured for the repository and workflow ([npm](https://docs.npmjs.com/trusted-publishers), [PyPI](https://docs.pypi.org/trusted-publishers/adding-a-publisher/), [NuGet](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)). These registries only trust the OIDC issuers of specific CI providers, such as GitHub Actions, and not Forgejo's, so use a token there.
 
-npm exchanges the workflow's ID token for a publish token, and publishes public packages from public repositories with provenance. pypi.org uploads always use uv. When a token is set instead, npm and uv ignore the workflow's ID token and publish with the token.
+npm exchanges the workflow's ID token for a publish token, and publishes public packages from public repositories with provenance. pypi.org uploads always use uv. For nuget.org, flake-release exchanges the ID token for an API key that lasts an hour, which also needs `NUGET_USERNAME`, the profile name of the user who created the trusted publishing policy, even when an organization owns it. When a token is set instead, npm and uv ignore the workflow's ID token and publish with the token.
 
 The same package published to two registries is staged separately for each, so a manifest rewritten for one registry is unchanged for the other.
 
@@ -244,23 +259,24 @@ The same package published to two registries is staged separately for each, so a
 
 For each requested Nix package, flake-release evaluates `.#<package>.src` and looks only at that source root for the requested manifests. If the package sets `sourceRoot` to a directory within its source, such as `"${src.name}/my-package"`, flake-release looks in that directory instead:
 
-| Kind   | Root manifest                        |
-| ------ | ------------------------------------ |
-| Go     | `go.mod`                             |
-| Cargo  | `Cargo.toml`                         |
-| Gradle | `build.gradle` or `build.gradle.kts` |
-| Maven  | `pom.xml`                            |
-| npm    | `package.json`                       |
-| PyPI   | `pyproject.toml`, or `*.whl` files   |
-| rebar3 | `rebar.config`                       |
-| Gleam  | `gleam.toml`                         |
-| Swift  | `Package.swift`                      |
+| Kind   | Root manifest                                             |
+| ------ | --------------------------------------------------------- |
+| Go     | `go.mod`                                                  |
+| Cargo  | `Cargo.toml`                                              |
+| Gradle | `build.gradle` or `build.gradle.kts`                      |
+| Maven  | `pom.xml`                                                 |
+| npm    | `package.json`                                            |
+| PyPI   | `pyproject.toml`, or `*.whl` files                        |
+| rebar3 | `rebar.config`                                            |
+| Gleam  | `gleam.toml`                                              |
+| Swift  | `Package.swift`                                           |
+| NuGet  | `*.csproj`, `*.fsproj`, or `*.vbproj`, or `*.nupkg` files |
 
 Manifest discovery is not recursive. Sources shared by multiple Nix package attributes with the same `sourceRoot` are published only once per package kind. Evaluated sources are copied in full to writable temporary staging directories before package tools run in the manifest's directory, so files outside `sourceRoot` remain available.
 
-A PyPI source without a `pyproject.toml` can hold [prebuilt wheels](#prebuilt-wheels) instead. When it has both, the project is built from its `pyproject.toml` and the wheels are ignored.
+A PyPI source without a `pyproject.toml` can hold [prebuilt wheels](#prebuilt-wheels) instead. When it has both, the project is built from its `pyproject.toml` and the wheels are ignored. Likewise, a NuGet source without a project can hold [prebuilt packages](#prebuilt-nuget-packages).
 
-Manifests that opt out of publishing are skipped: an npm `package.json` with `"private": true`, and a `Cargo.toml` that sets `publish = false`, only defines a workspace, or has a `publish` list without the registry's name: `flake-release` for the git host's registry, and `crates-io` for crates.io. For pypi.org, a project whose distributions have the `Private :: Do Not Upload` classifier is skipped too. Any other discovered manifest must be publishable and match the release version, so opt out of publishing packages that are not meant for a registry. A Gradle build and a Maven `pom.xml` with the same coordinates in one source are rejected as duplicates for the same registry. A source with both `rebar.config` and `gleam.toml` is published to hex.pm once. When it has Gleam modules, `.gleam` files under `src`, it is published with Gleam only, since Gleam projects can only import the Gleam modules of a package Gleam published, while rebar3 and mix projects can build that package too. Otherwise it is published with rebar3 only, since the `gleam.toml` usually only lets Gleam build it as a path dependency.
+Manifests that opt out of publishing are skipped: an npm `package.json` with `"private": true`, and a `Cargo.toml` that sets `publish = false`, only defines a workspace, or has a `publish` list without the registry's name: `flake-release` for the git host's registry, and `crates-io` for crates.io. For pypi.org, a project whose distributions have the `Private :: Do Not Upload` classifier is skipped too. So is a .NET project that isn't packable, because it sets `<IsPackable>false</IsPackable>` or is a test, web, or worker project, which aren't packable by default. Applications and libraries are. Any other discovered manifest must be publishable and match the release version, so opt out of publishing packages that are not meant for a registry. A Gradle build and a Maven `pom.xml` with the same coordinates in one source are rejected as duplicates for the same registry. A source with both `rebar.config` and `gleam.toml` is published to hex.pm once. When it has Gleam modules, `.gleam` files under `src`, it is published with Gleam only, since Gleam projects can only import the Gleam modules of a package Gleam published, while rebar3 and mix projects can build that package too. Otherwise it is published with rebar3 only, since the `gleam.toml` usually only lets Gleam build it as a path dependency.
 
 ##### Prebuilt wheels
 
@@ -278,6 +294,10 @@ stdenvNoCC.mkDerivation {
 
 Every `*.whl` file there is published as it is, as one package, without building anything. Other files, such as source distributions, are ignored. The wheels must all have the same name and version, and are otherwise checked, looked up, and uploaded like distributions that flake-release builds.
 
+##### Prebuilt NuGet packages
+
+A package whose `src` is a derivation with `.nupkg` files at its root, or in its `sourceRoot`, is published from them as they are, without `dotnet`. There must be one package, along with the packages of its runtimes when it is a .NET tool, which must have the same version. A `.snupkg` file with the same name as a `.nupkg` file is pushed as its symbol package, and symbol packages in the older `.symbols.nupkg` format are ignored.
+
 #### Tools and versions
 
 Package ecosystem tools are used from `PATH` when available:
@@ -290,11 +310,12 @@ Package ecosystem tools are used from `PATH` when available:
 - PyPI requires `uv`, or `python3` with the `build` and `twine` modules; `uv` is preferred when it is on `PATH`
 - rebar3 requires `rebar3`
 - Gleam requires `gleam` and Erlang's `escript`, and `rebar3` for dependencies built with it
+- NuGet requires `dotnet` from the .NET SDK 8 or later, in the version that the project needs; [prebuilt packages](#prebuilt-nuget-packages) require no tools
 - Swift requires no tools, since `Package.swift` is read and the package archived without the Swift toolchain
 
 A tool missing from `PATH` is built from the flake's `nixpkgs` input, or from the `nixpkgs` flake registry entry when the flake has no such input, along with the toolchain it needs (for example, `rustc` and a C compiler for `cargo`, or `python3` for `uv`), so the stock Docker action can publish packages too. Tools that can't be found or built are fatal instead of silently skipping publication.
 
-Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, and every PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. A Gradle build, which may publish only its subprojects, is asked for the coordinates of its Maven publications with a task that flake-release adds through an init script, and a registry has the version once it has every one of them, on Maven Central too. A Gradle version that the git host's registry has only some of the publications of gets only the missing ones published, each with its own publish task, such as `:runtime:publishMavenPublicationToFlakeReleaseRepository`. Maven Central publishes each bundle as a whole, so it shouldn't have only some of them, and a Gradle version it has only some of is published to it again. A Maven project is looked up only at its own coordinates, even though `mvn deploy` also deploys the modules it lists, so a version whose root project the registry has counts as published even when some of its modules are missing. Each registry is asked through its own API:
+Package versions are strict: Go publishes the exact release tag, including a leading `v`; Cargo, Gradle, Maven, npm, rebar3, Gleam, Swift, NuGet, and every PyPI artifact must match the release tag after removing one leading `v`, and the `version` of every flake package built from their source, when it sets one. Before verifying a release's packages, flake-release asks each registry whether it already has the version, as when an earlier run published it before failing. A version the registry already has is neither verified nor published again, and is still linked in the release. Rerunning a release therefore picks up where the last run stopped, and its dependents are published. A package that only knows its identity once it is built, such as a rebar3 package, is looked up just before it is published. A PyPI version that the registry has only some of the distributions of gets only the missing ones uploaded. A Gradle build, which may publish only its subprojects, is asked for the coordinates of its Maven publications with a task that flake-release adds through an init script, and a registry has the version once it has every one of them, on Maven Central too. A Gradle version that the git host's registry has only some of the publications of gets only the missing ones published, each with its own publish task, such as `:runtime:publishMavenPublicationToFlakeReleaseRepository`. Maven Central publishes each bundle as a whole, so it shouldn't have only some of them, and a Gradle version it has only some of is published to it again. A Maven project is looked up only at its own coordinates, even though `mvn deploy` also deploys the modules it lists, so a version whose root project the registry has counts as published even when some of its modules are missing. Each registry is asked through its own API:
 
 | Registry         | Looked up through                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------ |
@@ -307,6 +328,7 @@ Package versions are strict: Go publishes the exact release tag, including a lea
 | pkg.go.dev       | the version's page                                                                   |
 | hex.pm           | the release, then its [staged release](#staged-releases)                             |
 | Swift            | the version's release metadata                                                       |
+| NuGet, nuget.org | the package's versions, at the address in the registry's service index               |
 
 A lookup that fails only warns, and the version is published. If the registry then refuses it as a duplicate, such as with an HTTP 409 response from a Go registry, that conflict fails publication. `DELETE_OLD_RELEASE_ARTIFACTS` does not delete package registry versions.
 
@@ -319,6 +341,7 @@ With `--dry-run` or `DRY_RUN=true`, nothing is written to a registry and old art
 - runs `cargo publish --dry-run` and `npm publish --dry-run`
 - builds PyPI distributions, unless the source has prebuilt wheels, and checks them with `twine check` or `uv publish --dry-run`
 - builds Hex packages with `rebar3 hex build` and `rebar3 hex publish --dry-run`, or `gleam export hex-tarball`
+- builds NuGet packages with `dotnet pack`
 - generates Maven and Gradle registry authentication
 - builds, validates, and signs Maven Central bundles, so `MAVEN_CENTRAL_SIGNING_KEY` is required, but `MAVEN_CENTRAL_USERNAME` is not
 
@@ -365,6 +388,9 @@ Check out the full Git history and tags with `fetch-depth: 0`. flake-release use
     maven_central_signing_password: # passphrase for the signing key
     pkg_go_dev_publishing: # publish Go modules to pkg.go.dev; default: false
     hexpm_token: # enables publishing to hex.pm
+    nuget_token: # enables publishing to nuget.org
+    nuget_trusted_publishing: # publish to nuget.org with trusted publishing; default: false
+    nuget_username: # nuget.org user who created the trusted publishing policy
     delete_old_release_artifacts: # false (default), true, or a count including current (e.g. "2")
     android_signing_keystore: # base64-encoded keystore; enables signing unsigned APKs
     android_signing_keystore_password: # password for the keystore

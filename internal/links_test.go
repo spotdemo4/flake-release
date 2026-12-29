@@ -170,6 +170,27 @@ func TestPackageReleaseLinks(t *testing.T) {
 			want:        releaseLink{text: "llc.MyLib@1.0.0", url: "https://trev.zip/llc/-/packages/swift/llc.MyLib/1.0.0", registry: "Forgejo"},
 		},
 		{
+			name:        "forgejo nuget",
+			provider:    releaseForgejo,
+			cfg:         forgejo,
+			publication: packagePublication{kind: packageNuGet, name: "Example.Lib", version: "1.0.0+build"},
+			want:        releaseLink{text: "Example.Lib@1.0.0+build", url: "https://trev.zip/llc/-/packages/nuget/Example.Lib/1.0.0", registry: "Forgejo"},
+		},
+		{
+			name:        "github nuget",
+			provider:    releaseGitHub,
+			cfg:         github,
+			publication: packagePublication{kind: packageNuGet, name: "Example.Lib", version: "1.0.0"},
+			want:        releaseLink{text: "Example.Lib@1.0.0", url: "https://github.com/owner/repo/pkgs/nuget/Example.Lib", registry: "GitHub"},
+		},
+		{
+			name:        "nuget.org",
+			provider:    releaseForgejo,
+			cfg:         forgejo,
+			publication: packagePublication{kind: packageNuGet, registry: registryNuGetOrg, name: "Example.Lib", version: "1.0.0"},
+			want:        releaseLink{text: "Example.Lib@1.0.0", url: "https://www.nuget.org/packages/Example.Lib/1.0.0", registry: "nuget.org"},
+		},
+		{
 			name:        "github npm",
 			provider:    releaseGitHub,
 			cfg:         github,

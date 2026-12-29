@@ -24,6 +24,8 @@ type httpRequestOptions struct {
 	contentType   string
 	body          io.Reader
 	contentLength int64
+	// nuGetAPIKey authenticates a push to a NuGet registry.
+	nuGetAPIKey string
 }
 
 func multipartFileBody(fieldName string, path string) (io.ReadCloser, string, error) {
@@ -100,6 +102,11 @@ func httpRequest(options httpRequestOptions) ([]byte, error) {
 	if options.contentType != "" {
 		req.Header.Set("Content-Type", options.contentType)
 	}
+	if options.nuGetAPIKey != "" {
+		req.Header.Set("X-NuGet-ApiKey", options.nuGetAPIKey)
+		// nuget.org requires the version of its protocol that clients implement.
+		req.Header.Set("X-NuGet-Protocol-Version", "4.1.0")
+	}
 	if options.contentLength > 0 {
 		req.ContentLength = options.contentLength
 	}
@@ -116,7 +123,7 @@ func httpRequest(options httpRequestOptions) ([]byte, error) {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		message := strings.TrimSpace(string(body))
-		message = redactSecrets(message, []string{options.token, options.password, req.Header.Get("Authorization")})
+		message = redactSecrets(message, []string{options.token, options.password, options.nuGetAPIKey, req.Header.Get("Authorization")})
 		if message != "" {
 			return nil, fmt.Errorf("%s %s failed: %s: %s", options.method, options.url, resp.Status, message)
 		}

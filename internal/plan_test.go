@@ -278,6 +278,13 @@ func TestManifestOptsOut(t *testing.T) {
 		{"private pypi", packagePyPI, registryPyPI, "pyproject.toml", "[project]\nclassifiers = [\"Private :: Do Not Upload\"]\n", true},
 		{"private pypi on host", packagePyPI, registryHost, "pyproject.toml", "[project]\nclassifiers = [\"Private :: Do Not Upload\"]\n", false},
 		{"go", packageGo, registryPkgGoDev, "go.mod", "module a\n", false},
+		{"nuget", packageNuGet, registryNuGetOrg, "A.csproj", `<Project Sdk="Microsoft.NET.Sdk"/>`, false},
+		{"nuget not packable", packageNuGet, registryNuGetOrg, "A.csproj", `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup/><PropertyGroup><IsPackable>False</IsPackable></PropertyGroup></Project>`, true},
+		{"nuget test project", packageNuGet, registryNuGetOrg, "A.csproj", `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>`, true},
+		{"nuget test package", packageNuGet, registryNuGetOrg, "A.csproj", `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk"/></ItemGroup></Project>`, true},
+		{"nuget web project", packageNuGet, registryNuGetOrg, "A.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"/>`, true},
+		{"nuget packable web project", packageNuGet, registryNuGetOrg, "A.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><IsPackable>true</IsPackable><IsTestProject>true</IsTestProject></PropertyGroup></Project>`, false},
+		{"prebuilt nuget", packageNuGet, registryNuGetOrg, "A.nupkg", "zip", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -290,6 +297,19 @@ func TestManifestOptsOut(t *testing.T) {
 				t.Fatalf("manifestOptsOut() = %t; want %t", got, test.want)
 			}
 		})
+	}
+}
+
+func TestManifestOptsOutConsidersEveryNuGetProject(t *testing.T) {
+	root := t.TempDir()
+	manifest := filepath.Join(root, "A.Tests.csproj")
+	writeTestFile(t, manifest, `<Project><PropertyGroup><IsPackable>false</IsPackable></PropertyGroup></Project>`)
+	if !manifestOptsOut(root, manifest, packageNuGet, registryNuGetOrg) {
+		t.Fatal("a source with only a test project doesn't opt out")
+	}
+	writeTestFile(t, filepath.Join(root, "A.csproj"), `<Project Sdk="Microsoft.NET.Sdk"/>`)
+	if manifestOptsOut(root, manifest, packageNuGet, registryNuGetOrg) {
+		t.Fatal("a packable project next to a test project opts out")
 	}
 }
 

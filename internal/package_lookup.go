@@ -154,6 +154,8 @@ func (publication *packagePublication) lookup(set *packagePublicationSet) (regis
 		return lookupNPM(registryURL, token, name, version)
 	case registryPyPI:
 		return lookupPyPI(pyPISimpleURL, "", "", name, publication.artifacts)
+	case registryNuGetOrg:
+		return lookupNuGet(set, registryNuGetOrg, name, version)
 	case registryHost:
 	default:
 		return registryVersion{}, fmt.Errorf("unsupported registry %q", publication.registry)
@@ -181,6 +183,8 @@ func (publication *packagePublication) lookup(set *packagePublicationSet) (regis
 		})
 	case packageSwift:
 		return lookupSwiftRegistry(set, publication)
+	case packageNuGet:
+		return lookupNuGet(set, registryHost, name, version)
 	default:
 		return registryVersion{}, fmt.Errorf("unsupported package kind %q", publication.kind)
 	}

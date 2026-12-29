@@ -44,6 +44,9 @@ type config struct {
 	pkgGoDevPublishing             bool
 	hexPMToken                     string
 	hexPMStagedTimeoutValue        string
+	nuGetToken                     string
+	nuGetTrustedPublishing         bool
+	nuGetUsername                  string
 	androidSigningKeystore         string
 	androidSigningKeystorePassword string
 	androidSigningKeyAlias         string
@@ -125,6 +128,9 @@ func configFromEnv() config {
 		pkgGoDevPublishing:             truthy(os.Getenv("PKG_GO_DEV_PUBLISHING")),
 		hexPMToken:                     os.Getenv("HEXPM_TOKEN"),
 		hexPMStagedTimeoutValue:        os.Getenv("HEXPM_STAGED_TIMEOUT"),
+		nuGetToken:                     os.Getenv("NUGET_TOKEN"),
+		nuGetTrustedPublishing:         truthy(os.Getenv("NUGET_TRUSTED_PUBLISHING")),
+		nuGetUsername:                  os.Getenv("NUGET_USERNAME"),
 		androidSigningKeystore:         os.Getenv("ANDROID_SIGNING_KEYSTORE"),
 		androidSigningKeystorePassword: os.Getenv("ANDROID_SIGNING_KEYSTORE_PASSWORD"),
 		androidSigningKeyAlias:         os.Getenv("ANDROID_SIGNING_KEY_ALIAS"),
@@ -413,7 +419,7 @@ func publishReleases(cfg config, prepared []preparedRelease, publish releasePubl
 		if len(blockers) > 0 {
 			reasons = append(reasons, strings.Join(blockers, ", ")+" failed")
 		} else if !cfg.dryRun {
-			reasons = awaitStagedDependencies(cfg, ready, prepared, dependencies[index])
+			reasons = append(awaitStagedDependencies(cfg, ready, prepared, dependencies[index]), awaitIndexedDependencies(ready, prepared, dependencies[index])...)
 		}
 		if len(reasons) > 0 {
 			failed[index] = true
@@ -468,7 +474,7 @@ func publishReleases(cfg config, prepared []preparedRelease, publish releasePubl
 // must approve first. It returns why ready can't be released yet, as when
 // HEXPM_STAGED_TIMEOUT is unset or passes, or when a staged release is rejected.
 func awaitStagedDependencies(cfg config, ready preparedRelease, prepared []preparedRelease, indexes []int) []string {
-	staged := stagedDependencies(ready, prepared, indexes)
+	staged := pendingDependencies(ready, prepared, indexes, func(provided *packagePublication) bool { return provided.staged != nil })
 	if len(staged) == 0 {
 		return nil
 	}
@@ -484,10 +490,29 @@ func awaitStagedDependencies(cfg config, ready preparedRelease, prepared []prepa
 	return reasons
 }
 
-// stagedDependencies returns the publications of the releases at indexes that hex.pm
-// holds as staged releases and that a publication of ready depends on.
-func stagedDependencies(ready preparedRelease, prepared []preparedRelease, indexes []int) []*packagePublication {
-	var staged []*packagePublication
+// awaitIndexedDependencies waits for nuget.org to serve the packages that ready restores
+// and that the releases at indexes just pushed. It returns why ready can't be released
+// yet, as when nuget.org takes too long.
+func awaitIndexedDependencies(ready preparedRelease, prepared []preparedRelease, indexes []int) []string {
+	indexing := pendingDependencies(ready, prepared, indexes, func(provided *packagePublication) bool { return !provided.indexingDeadline.IsZero() })
+	if len(indexing) == 0 {
+		return nil
+	}
+	section("Waiting for packages that %s depends on", ready.tag.full)
+	var reasons []string
+	for _, publication := range indexing {
+		if err := publication.awaitNuGetOrg(ready.publications); err != nil {
+			reasons = append(reasons, err.Error())
+		}
+	}
+	return reasons
+}
+
+// pendingDependencies returns the publications of the releases at indexes that are
+// pending, so their registry doesn't serve them yet, and that verifying a publication of
+// ready needs from it.
+func pendingDependencies(ready preparedRelease, prepared []preparedRelease, indexes []int, pending func(*packagePublication) bool) []*packagePublication {
+	var found []*packagePublication
 	for _, index := range indexes {
 		if prepared[index].publications == nil {
 			continue
@@ -495,17 +520,17 @@ func stagedDependencies(ready preparedRelease, prepared []preparedRelease, index
 		packages := prepared[index].publications.packages
 		for packageIndex := range packages {
 			provided := &packages[packageIndex]
-			if provided.staged == nil || slices.Contains(staged, provided) {
+			if !pending(provided) || slices.Contains(found, provided) {
 				continue
 			}
 			if slices.ContainsFunc(ready.publicationList(), func(publication packagePublication) bool {
-				return publication.registry == provided.registry && packageEcosystem(publication.kind) == packageEcosystem(provided.kind) && slices.Contains(publication.dependencies, provided.manifestName)
+				return publication.registry == provided.registry && packageEcosystem(publication.kind) == packageEcosystem(provided.kind) && publication.needsFromRegistry(provided.manifestName)
 			}) {
-				staged = append(staged, provided)
+				found = append(found, provided)
 			}
 		}
 	}
-	return staged
+	return found
 }
 
 // releaseDependencies returns, for each release, the other releases that publish a
@@ -540,13 +565,19 @@ func publicationDependencyKey(kind packageKind, name string) string {
 	return string(packageEcosystem(kind)) + "\x00" + name
 }
 
-// publicationDependenciesIn returns the dependencies of publication that the releases
-// at indexes publish.
+// needsFromRegistry reports whether verifying the publication needs its registry to
+// serve the package name.
+func (publication packagePublication) needsFromRegistry(name string) bool {
+	return slices.Contains(publication.dependencies, name) && !slices.Contains(publication.localDependencies, name)
+}
+
+// publicationDependenciesIn returns the packages that the releases at indexes publish and
+// that verifying publication needs from its registry.
 func publicationDependenciesIn(publication packagePublication, prepared []preparedRelease, indexes []int) []string {
 	var names []string
 	for _, index := range indexes {
 		for _, provided := range prepared[index].publicationList() {
-			if packageEcosystem(provided.kind) == packageEcosystem(publication.kind) && slices.Contains(publication.dependencies, provided.manifestName) && !slices.Contains(names, provided.manifestName) {
+			if packageEcosystem(provided.kind) == packageEcosystem(publication.kind) && publication.needsFromRegistry(provided.manifestName) && !slices.Contains(names, provided.manifestName) {
 				names = append(names, provided.manifestName)
 			}
 		}

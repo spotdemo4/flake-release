@@ -366,6 +366,9 @@ func missingRegistryVariables(cfg config, registry packageRegistry) []string {
 		return nil
 	}
 	if publicRegistryEnabled(cfg, registry) {
+		if registry == registryNuGetOrg && cfg.nuGetTrustedPublishing && cfg.nuGetUsername == "" {
+			return []string{"NUGET_USERNAME"}
+		}
 		return nil
 	}
 	return []string{map[packageRegistry]string{
@@ -374,6 +377,7 @@ func missingRegistryVariables(cfg config, registry packageRegistry) []string {
 		registryPyPI:     "PYPI_TOKEN or PYPI_TRUSTED_PUBLISHING",
 		registryPkgGoDev: "PKG_GO_DEV_PUBLISHING",
 		registryHexPM:    "HEXPM_TOKEN",
+		registryNuGetOrg: "NUGET_TOKEN or NUGET_TRUSTED_PUBLISHING",
 	}[registry]}
 }
 
@@ -406,6 +410,9 @@ func manifestOptsOut(root string, manifest string, kind packageKind, registry pa
 		}
 		_, err := toml.DecodeFile(manifest, &document)
 		return err == nil && slices.Contains(document.Project.Classifiers, pyPIPrivateClassifier)
+	case packageNuGet:
+		projects := nuGetProjects(filepath.Dir(manifest))
+		return !isNuGetPackage(manifest) && !slices.ContainsFunc(projects, func(project string) bool { return !nuGetProjectOptsOut(project) })
 	default:
 		return false
 	}

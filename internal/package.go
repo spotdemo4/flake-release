@@ -27,6 +27,7 @@ const (
 	packageRebar3 packageKind = "rebar3"
 	packageGleam  packageKind = "gleam"
 	packageSwift  packageKind = "swift"
+	packageNuGet  packageKind = "nuget"
 )
 
 var packageManifests = map[packageKind]string{
@@ -49,6 +50,8 @@ func packageManifestCandidates(kind packageKind) []string {
 		return []string{"build.gradle", "build.gradle.kts"}
 	case packagePyPI:
 		return []string{packageManifests[packagePyPI], pyPIWheelPattern}
+	case packageNuGet:
+		return append(slices.Clone(nuGetProjectPatterns), nuGetPackagePattern)
 	default:
 		if manifest, ok := packageManifests[kind]; ok {
 			return []string{manifest}
@@ -97,6 +100,7 @@ const (
 	registryMavenCentral packageRegistry = "maven-central"
 	registryPkgGoDev     packageRegistry = "pkg-go-dev"
 	registryHexPM        packageRegistry = "hexpm"
+	registryNuGetOrg     packageRegistry = "nuget"
 )
 
 func packageRegistryName(registry packageRegistry, provider releaseProvider) string {
@@ -113,6 +117,8 @@ func packageRegistryName(registry packageRegistry, provider releaseProvider) str
 		return "pkg.go.dev"
 	case registryHexPM:
 		return "hex.pm"
+	case registryNuGetOrg:
+		return "nuget.org"
 	default:
 		return releaseProviderName(provider)
 	}
@@ -133,7 +139,7 @@ type packagePublication struct {
 	source string
 	dir    string
 	// manifest is the file the package was discovered by, which for prebuilt PyPI
-	// wheels is the first wheel.
+	// wheels or NuGet packages is the first of them.
 	manifest  string
 	name      string
 	version   string
@@ -152,6 +158,10 @@ type packagePublication struct {
 	// dependencies are the names of the packages of the same ecosystem that the
 	// package needs from its registry, as far as its manifest declares them.
 	dependencies []string
+	// localDependencies are the dependencies that verification doesn't need from the
+	// registry, such as .NET project references, which are built from their source. They
+	// only order releases.
+	localDependencies []string
 	// pathDependencies maps the dependencies that the manifest takes from a local path
 	// to that path. A registry refuses them, so they must be replaced with registry
 	// requirements before publishing: on packages released in the same run, or on the
@@ -169,6 +179,9 @@ type packagePublication struct {
 	staged           *hexPMStagedRelease
 	approvalDeadline time.Time
 	approvalErr      error
+	// indexingDeadline is set when the version was pushed to nuget.org, which only serves
+	// it once it is validated. Dependents in the run wait for that until then.
+	indexingDeadline time.Time
 }
 
 // nixPackageVersion is a flake package and the version it evaluates to, empty when unset.
@@ -194,6 +207,8 @@ type packagePublicationSet struct {
 	// gradlePublications caches the listing of each Gradle source's Maven publications,
 	// which every registry's lookup of it needs.
 	gradlePublications map[string]gradlePublicationListing
+	// nuGetIndexes caches the endpoints of each NuGet registry.
+	nuGetIndexes map[packageRegistry]nuGetResources
 }
 
 func applyPackageRegistryDefaults(cfg *config, provider releaseProvider) {
@@ -551,7 +566,7 @@ func publicationIdentity(publication packagePublication) string {
 	switch publication.kind {
 	case packagePyPI:
 		name = normalizePyPIName(name)
-	case packageSwift:
+	case packageSwift, packageNuGet:
 		name = strings.ToLower(name)
 	}
 	return string(publication.registry) + "\x00" + string(packageEcosystem(publication.kind)) + "\x00" + name + "\x00" + publication.version
@@ -642,6 +657,8 @@ func (publication *packagePublication) preflight(set *packagePublicationSet) err
 		return preflightGleamPackage(set, publication)
 	case packageSwift:
 		return preflightSwiftPackage(set, publication)
+	case packageNuGet:
+		return preflightNuGetPackage(set, publication)
 	default:
 		return fmt.Errorf("unsupported package kind %q", publication.kind)
 	}
@@ -670,6 +687,8 @@ func (publication *packagePublication) verifier() func(*packagePublicationSet, *
 		return verifyRebar3Package
 	case packageGleam:
 		return verifyGleamPackage
+	case packageNuGet:
+		return verifyNuGetPackage
 	default:
 		return nil
 	}
@@ -725,6 +744,8 @@ func (publication *packagePublication) publish(set *packagePublicationSet) error
 		return publishGleamPackage(set, publication)
 	case packageSwift:
 		return publishSwiftPackage(set, publication)
+	case packageNuGet:
+		return publishNuGetPackage(set, publication)
 	default:
 		return fmt.Errorf("unsupported package kind %q", publication.kind)
 	}
@@ -788,6 +809,7 @@ var publicRegistries = []packageTarget{
 	{registry: registryMavenCentral, kinds: []packageKind{packageGradle, packageMaven}},
 	{registry: registryPkgGoDev, kinds: []packageKind{packageGo}},
 	{registry: registryHexPM, kinds: []packageKind{packageGleam, packageRebar3}},
+	{registry: registryNuGetOrg, kinds: []packageKind{packageNuGet}},
 }
 
 // publicPackageTargets returns the public registries enabled by their tokens, by
@@ -816,6 +838,8 @@ func publicRegistryEnabled(cfg config, registry packageRegistry) bool {
 		return cfg.pkgGoDevPublishing
 	case registryHexPM:
 		return cfg.hexPMToken != ""
+	case registryNuGetOrg:
+		return cfg.nuGetToken != "" || cfg.nuGetTrustedPublishing
 	default:
 		return false
 	}
@@ -839,9 +863,9 @@ func selectPackageKinds(cfg config, provider releaseProvider) ([]packageKind, bo
 func supportedPackageKinds(provider releaseProvider) []packageKind {
 	switch provider {
 	case releaseForgejo, releaseGitea:
-		return []packageKind{packageCargo, packageGo, packageGradle, packageMaven, packageNPM, packagePyPI, packageSwift}
+		return []packageKind{packageCargo, packageGo, packageGradle, packageMaven, packageNPM, packageNuGet, packagePyPI, packageSwift}
 	case releaseGitHub:
-		return []packageKind{packageGradle, packageMaven, packageNPM}
+		return []packageKind{packageGradle, packageMaven, packageNPM, packageNuGet}
 	default:
 		return nil
 	}
@@ -895,9 +919,9 @@ func validatePackageRegistryConfig(cfg config, provider releaseProvider, kinds [
 			}
 		case releaseGitHub:
 			switch kind {
-			case packageNPM, packageMaven, packageGradle:
+			case packageNPM, packageMaven, packageGradle, packageNuGet:
 			default:
-				return fmt.Errorf("GitHub package publishing supports gradle, maven, and npm only, not %s", kind)
+				return fmt.Errorf("GitHub package publishing supports gradle, maven, npm, and nuget only, not %s", kind)
 			}
 		default:
 			return fmt.Errorf("package publishing is not supported for release provider %q", provider)
@@ -912,6 +936,11 @@ func validatePublicRegistryConfig(cfg config, registry packageRegistry) error {
 		return validateTrustedPublishing(cfg, cfg.npmjsTrustedPublishing, cfg.npmjsToken, "NPMJS")
 	case registryPyPI:
 		return validateTrustedPublishing(cfg, cfg.pypiTrustedPublishing, cfg.pypiToken, "PYPI")
+	case registryNuGetOrg:
+		if cfg.nuGetTrustedPublishing && !cfg.dryRun && cfg.nuGetUsername == "" {
+			return fmt.Errorf("NUGET_USERNAME is required for trusted publishing to nuget.org")
+		}
+		return validateTrustedPublishing(cfg, cfg.nuGetTrustedPublishing, cfg.nuGetToken, "NUGET")
 	}
 	if registry != registryMavenCentral {
 		return nil
@@ -969,6 +998,12 @@ func (set *packagePublicationSet) registryURL(kind packageKind) string {
 				return fmt.Sprintf("https://maven.pkg.github.com/%s/%s/", url.PathEscape(owner), url.PathEscape(repo))
 			}
 			return fmt.Sprintf("https://maven.pkg.github.com/%s/", url.PathEscape(owner))
+		case packageNuGet:
+			// The default, or an override for another kind, is not a NuGet registry.
+			if base != "" && !strings.Contains(base, "npm.pkg.github.com") && !strings.Contains(base, "maven.pkg.github.com") {
+				return base + "/"
+			}
+			return fmt.Sprintf("https://nuget.pkg.github.com/%s/", url.PathEscape(set.cfg.packageRegistryOwner))
 		}
 		return base + "/"
 	}

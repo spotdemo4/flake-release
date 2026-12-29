@@ -139,6 +139,8 @@ func (set *packagePublicationSet) releaseLink(publication packagePublication) re
 		}
 	case registryPkgGoDev:
 		link.url = "https://pkg.go.dev/" + escapePathSegments(name) + "@" + url.PathEscape(version)
+	case registryNuGetOrg:
+		link.url = "https://www.nuget.org/packages/" + url.PathEscape(name) + "/" + url.PathEscape(normalizeNuGetVersion(version))
 	case registryHexPM:
 		link.url = "https://hex.pm/packages/" + url.PathEscape(name) + "/" + url.PathEscape(version)
 	}
@@ -147,7 +149,7 @@ func (set *packagePublicationSet) releaseLink(publication packagePublication) re
 
 // hostPackageURL returns the git host's web page for a package, or "" when it is unknown.
 func (set *packagePublicationSet) hostPackageURL(publication packagePublication) string {
-	name := publication.name
+	name, version := publication.name, publication.version
 	group, artifact, _ := strings.Cut(name, ":")
 	owner := set.cfg.packageRegistryOwner
 	switch set.provider {
@@ -157,8 +159,10 @@ func (set *packagePublicationSet) hostPackageURL(publication packagePublication)
 			return giteaPackagesURL(set.cfg.packageRegistryURL, owner) + "?" + url.Values{"type": {"maven"}, "q": {group}}.Encode()
 		case packagePyPI:
 			name = normalizePyPIName(name)
+		case packageNuGet:
+			version = normalizeNuGetVersion(version)
 		}
-		return giteaPackageURL(set.cfg.packageRegistryURL, owner, string(publication.kind), name, publication.version)
+		return giteaPackageURL(set.cfg.packageRegistryURL, owner, string(publication.kind), name, version)
 	case releaseGitHub:
 		// Packages are linked to the repository they are published from, which shares their owner.
 		repo, err := parseRepository(set.cfg.gitRepository)
@@ -178,6 +182,11 @@ func (set *packagePublicationSet) hostPackageURL(publication packagePublication)
 				return ""
 			}
 			return base + "maven/" + url.PathEscape(group+"."+artifact)
+		case packageNuGet:
+			if !strings.EqualFold(set.registryURL(packageNuGet), "https://nuget.pkg.github.com/"+owner+"/") {
+				return ""
+			}
+			return base + "nuget/" + url.PathEscape(name)
 		}
 	}
 	return ""
