@@ -1036,9 +1036,9 @@ func hexDependencyReleases(t *testing.T, cfg config, hex *fakeHexPM) []preparedR
 	}
 }
 
-// publishHexReleases publishes the releases like publishRelease does, and returns the
+// publishPreparedPackages publishes the releases like publishRelease does, and returns the
 // releases published and the run's error.
-func publishHexReleases(cfg config, prepared []preparedRelease) ([]string, error) {
+func publishPreparedPackages(cfg config, prepared []preparedRelease) ([]string, error) {
 	var released []string
 	err := publishReleases(cfg, prepared, func(ready preparedRelease, _ func(packagePublication) []string) error {
 		if err := ready.publications.checkRegistries(); err != nil {
@@ -1058,7 +1058,7 @@ func TestHexPMServedDependencyIsNotPublishedAgain(t *testing.T) {
 	useFakeHexPM(t, hex)
 	cfg := config{hexPMToken: "hex-token"}
 	prepared := hexDependencyReleases(t, cfg, hex)
-	released, err := publishHexReleases(cfg, prepared)
+	released, err := publishPreparedPackages(cfg, prepared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1078,7 +1078,7 @@ func TestHexPMPendingStagedDependencySkipsDependent(t *testing.T) {
 	hex := &fakeHexPM{releases: map[string]string{"qmux@1.13.0": "staged"}}
 	useFakeHexPM(t, hex)
 	cfg := config{hexPMToken: "hex-token"}
-	released, err := publishHexReleases(cfg, hexDependencyReleases(t, cfg, hex))
+	released, err := publishPreparedPackages(cfg, hexDependencyReleases(t, cfg, hex))
 	approval := "https://hex.pm/dashboard/staged-releases/hexpm/qmux/1.13.0"
 	if want := "trevrpc-erlang/v1.13.0: skipped because qmux@1.13.0 waits for approval on hex.pm at " + approval; err == nil || err.Error() != want {
 		t.Fatalf("error = %v; want %q", err, want)
@@ -1106,7 +1106,7 @@ func TestHexPMStagedDependencyIsAwaitedWithTimeout(t *testing.T) {
 	useFakeHexPM(t, hex)
 	cfg := config{hexPMToken: "hex-token", hexPMStagedTimeout: time.Minute}
 	prepared := hexDependencyReleases(t, cfg, hex)
-	released, err := publishHexReleases(cfg, prepared)
+	released, err := publishPreparedPackages(cfg, prepared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1134,7 +1134,7 @@ func TestHexPMStagedDependencyTimesOut(t *testing.T) {
 	hex := &fakeHexPM{stageOnPublish: true}
 	useFakeHexPM(t, hex)
 	cfg := config{hexPMToken: "hex-token", hexPMStagedTimeout: 20 * time.Millisecond}
-	released, err := publishHexReleases(cfg, hexDependencyReleases(t, cfg, hex))
+	released, err := publishPreparedPackages(cfg, hexDependencyReleases(t, cfg, hex))
 	if want := "skipped because qmux@1.13.0 was not approved on hex.pm in time; approve it at https://hex.pm/dashboard/staged-releases/hexpm/qmux/1.13.0"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("error = %v; want %q", err, want)
 	}
@@ -1148,7 +1148,7 @@ func TestHexPMRejectedStagedDependencyFailsRun(t *testing.T) {
 		hex := &fakeHexPM{releases: map[string]string{"qmux@1.13.0": "rejected"}}
 		useFakeHexPM(t, hex)
 		cfg := config{hexPMToken: "hex-token"}
-		released, err := publishHexReleases(cfg, hexDependencyReleases(t, cfg, hex))
+		released, err := publishPreparedPackages(cfg, hexDependencyReleases(t, cfg, hex))
 		for _, want := range []string{
 			"trevrpc-erlang/qmux/v1.13.0: hex.pm staged release qmux@1.13.0 was rejected, so it is not published",
 			"trevrpc-erlang/v1.13.0: skipped because trevrpc-erlang/qmux/v1.13.0 failed",

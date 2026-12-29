@@ -780,12 +780,16 @@ type preparedRelease struct {
 	imageRepository string
 }
 
-// stagedPublications describes the release's publications that hex.pm still holds as
-// staged releases, or that were rejected or not approved while a dependent waited.
+// stagedPublications describes the release's publications that hex.pm or npmjs.com still
+// holds for approval, or that were rejected or not approved while a dependent waited.
 func (release preparedRelease) stagedPublications() []string {
 	var staged []string
 	for _, publication := range release.publicationList() {
 		switch {
+		case publication.npm != nil && publication.npm.Status == npmStatusStaged:
+			staged = append(staged, fmt.Sprintf("%s@%s waits for approval %s", publication.name, publication.version, publication.npm.approval()))
+		case publication.npm != nil && publication.npm.Status == npmStatusHeld:
+			staged = append(staged, fmt.Sprintf("%s@%s may wait for approval %s", publication.name, publication.version, publication.npm.approval()))
 		case publication.staged == nil:
 		case publication.approvalErr != nil:
 			staged = append(staged, publication.approvalErr.Error())

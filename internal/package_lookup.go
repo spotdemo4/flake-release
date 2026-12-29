@@ -41,6 +41,8 @@ type registryVersion struct {
 	// staged is hex.pm's staged release of the version, which it holds until a
 	// package owner approves it.
 	staged *hexPMStagedRelease
+	// npm is the version when npmjs.com has it but does not serve it.
+	npm *npmVersion
 	// remaining are the PyPI distributions the registry lacks, when it already has
 	// some of them.
 	remaining []string
@@ -98,6 +100,14 @@ func (set *packagePublicationSet) checkRegistry(publication *packagePublication)
 			return nil
 		}
 	}
+	if held := existing.npm; held != nil {
+		if err := held.err(publication.name, publication.version); err != nil {
+			return err
+		}
+		status("npmjs.com already has it, but does not serve it yet, so it is not published again")
+		publication.npm = held
+		return nil
+	}
 	switch {
 	case existing.served:
 		status("%s already has it, so it is not published again", registry)
@@ -150,8 +160,7 @@ func (publication *packagePublication) lookup(set *packagePublicationSet) (regis
 	case registryCratesIO:
 		return lookupCargoIndex(cratesIOIndexURL, "", name, version)
 	case registryNPMJS:
-		registryURL, token := set.npmRegistry(registryNPMJS)
-		return lookupNPM(registryURL, token, name, version)
+		return lookupNPMJS(set.cfg.npmjsToken, name, version)
 	case registryPyPI:
 		return lookupPyPI(pyPISimpleURL, "", "", name, publication.artifacts)
 	case registryNuGetOrg:

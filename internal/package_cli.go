@@ -234,6 +234,9 @@ func publishNPMPackage(set *packagePublicationSet, publication *packagePublicati
 	if err != nil {
 		return err
 	}
+	if publication.registry == registryNPMJS {
+		return publishNPMJSPackage(set, publication, npmrc)
+	}
 	return set.commands.run(npmCommand(set, publication, npmrc, false))
 }
 

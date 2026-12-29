@@ -265,6 +265,12 @@ func planPublication(cfg config, provider releaseProvider, ready preparedRelease
 		node.note = "already published"
 	case staged != nil:
 		node.note = "already published, waiting for approval at " + staged.approvalURL()
+	case existing.npm != nil && existing.npm.err(publication.name, publication.version) != nil:
+		node.blocked = existing.npm.Status + " on npmjs.com"
+	case existing.npm != nil && existing.npm.Status == npmStatusStaged:
+		node.note = "already published, waiting for approval on npmjs.com"
+	case existing.npm != nil:
+		node.note = "already published, still being validated"
 	case len(existing.remaining) > 0 || len(existing.missingPublications) > 0:
 		node.note = "partly published"
 	}

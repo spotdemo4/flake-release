@@ -182,6 +182,10 @@ type packagePublication struct {
 	// indexingDeadline is set when the version was pushed to nuget.org, which only serves
 	// it once it is validated. Dependents in the run wait for that until then.
 	indexingDeadline time.Time
+	// npm is set when npmjs.com has the version but does not serve it yet, because it is
+	// still validating it or holds it until a maintainer approves it. Dependents don't
+	// wait for it, since npmjs.com accepts packages whose dependencies aren't public.
+	npm *npmVersion
 }
 
 // nixPackageVersion is a flake package and the version it evaluates to, empty when unset.
@@ -499,7 +503,7 @@ func (set *packagePublicationSet) verify(unpublished func(packagePublication) []
 		publication := &set.packages[index]
 		registry := packageRegistryName(publication.registry, set.provider)
 		item("%s %s for %s", publication.kind, firstNonEmpty(publication.name, publication.source), registry)
-		if publication.served || publication.staged != nil {
+		if publication.served || publication.staged != nil || publication.npm != nil {
 			status("%s already has it; skipping verification", registry)
 		} else {
 			if unpublished != nil && publication.verifier() != nil {
@@ -610,6 +614,10 @@ func (set *packagePublicationSet) publish() error {
 		case publication.staged != nil:
 			// Approving the staged release publishes it, so it is linked.
 			itemWarn("%s", publication.staged.pending(publication.name, publication.version))
+			publication.published = true
+			continue
+		case publication.npm != nil:
+			publication.npm.report(publication.name, publication.version)
 			publication.published = true
 			continue
 		case set.cfg.dryRun:
@@ -753,12 +761,17 @@ func (publication *packagePublication) publish(set *packagePublicationSet) error
 
 // confirm checks that the registry serves the version just published, for registries
 // whose publish commands report success for versions they don't serve yet. It returns
-// the staged release that hex.pm holds for approval instead.
+// the staged release that hex.pm holds for approval instead. A version that npmjs.com
+// does not serve yet is recorded in the publication.
 func (publication *packagePublication) confirm(set *packagePublicationSet) (*hexPMStagedRelease, error) {
-	if publication.registry == registryHexPM {
+	switch publication.registry {
+	case registryHexPM:
 		return confirmHexPMRelease(set.cfg.hexPMToken, publication.name, publication.version)
+	case registryNPMJS:
+		return nil, confirmNPMJSVersion(set, publication)
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }
 
 // awaitApproval waits until hex.pm serves the publication, which it holds as a staged
