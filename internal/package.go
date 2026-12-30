@@ -487,8 +487,28 @@ func (set *packagePublicationSet) preflight() error {
 		}
 		publishable = append(publishable, *publication)
 	}
-	set.packages = publishable
+	set.packages = orderPublications(publishable)
 	return nil
+}
+
+// orderPublications orders the publications of a release so that each follows those it
+// depends on in the same registry, otherwise keeping their order.
+func orderPublications(publications []packagePublication) []packagePublication {
+	dependencies := make([][]int, len(publications))
+	for index, publication := range publications {
+		for provider, provided := range publications {
+			if provider != index && provided.registry == publication.registry && packageEcosystem(provided.kind) == packageEcosystem(publication.kind) && slices.Contains(publication.dependencies, provided.manifestName) {
+				dependencies[index] = append(dependencies[index], provider)
+			}
+		}
+	}
+	ordered := make([]packagePublication, 0, len(publications))
+	for _, index := range orderByDependencies(dependencies, func(index int) {
+		warn("%s package %s depends on a package that depends on it; publishing it in the order listed", publications[index].kind, publications[index].name)
+	}) {
+		ordered = append(ordered, publications[index])
+	}
+	return ordered
 }
 
 // verify runs each publication's registry dry run or build, which may need packages

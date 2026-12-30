@@ -163,6 +163,9 @@
               ];
 
               doCheck = true;
+              nativeCheckInputs = with pkgs; [
+                nix # evaluates the expressions that flake-release gives it
+              ];
               checkPhase = ''
                 runHook preCheck
                 export HOME="$TMPDIR"

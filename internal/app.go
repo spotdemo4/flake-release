@@ -196,16 +196,20 @@ const (
 	runRelease runMode = iota
 	runHelp
 	runVersion
+	runBuild
 )
 
 func parseRunArgs(cfg *config, args []string) ([]string, runMode) {
 	var packages []string
+	mode := runRelease
 	for _, arg := range args {
 		switch arg {
 		case "--help":
 			return packages, runHelp
 		case "--version":
 			return packages, runVersion
+		case "--build":
+			mode = runBuild
 		case "--dry-run":
 			cfg.dryRun = true
 		case "--bundle-appimage":
@@ -214,16 +218,18 @@ func parseRunArgs(cfg *config, args []string) ([]string, runMode) {
 			packages = append(packages, arg)
 		}
 	}
-	return packages, runRelease
+	return packages, mode
 }
 
-// Run releases the flake packages named in args and the PACKAGES environment variable.
+// Run releases, or only builds, the flake packages named in args and the PACKAGES
+// environment variable.
 func Run(args []string) error {
 	cfg := configFromEnv()
 	packages, mode := parseRunArgs(&cfg, args)
 	switch mode {
 	case runHelp:
 		info("Usage: flake-release [packages...] [--dry-run] [--bundle-appimage]")
+		info("       flake-release --build [packages...]")
 		info("       flake-release --version")
 		info("")
 		info("If no packages are provided as arguments, the command will attempt to get packages from the nix flake for the current system.")
@@ -231,6 +237,8 @@ func Run(args []string) error {
 	case runVersion:
 		_, err := fmt.Println("flake-release", currentVersion())
 		return err
+	case runBuild:
+		return runBuildPackages(append(packages, splitPackages(os.Getenv("PACKAGES"))...))
 	case runRelease:
 	}
 	ask, err := asksForConfirmation(cfg, isTerminal(os.Stdin), isTerminal(os.Stderr))
@@ -335,18 +343,17 @@ func Run(args []string) error {
 		info("public package registries: %s", strings.Join(names, ", "))
 	}
 
-	system := cachedNixSystem(nixSystem)
-	if len(packages) == 0 {
-		packages, err = defaultPackages(system, nixSystemHasPackages)
-		if err != nil {
-			return err
-		}
-	} else {
-		packages = resolvePackages(packages, nixPkgExists, system)
+	packages, err = selectPackages(packages)
+	if err != nil {
+		return err
 	}
 	// A flake without packages still gets a release carrying the changelog.
 	changelogOnly := len(packages) == 0
-	releasePackages := prepareReleasePackages(packages)
+	expanded, err := expandPackages(packages, false, nixListPackages)
+	if err != nil {
+		warn("%v", err)
+	}
+	releasePackages := prepareReleasePackages(expanded)
 
 	groups, err := releaseGroups(changelogOnly, releasePackages, hint, nixPackageSourcePath)
 	if err != nil {
@@ -392,6 +399,37 @@ func Run(args []string) error {
 	return publishReleases(cfg, prepared, func(ready preparedRelease, unpublished func(packagePublication) []string) error {
 		return publishRelease(cfg, provider, release, retain, ready, unpublished)
 	})
+}
+
+// runBuildPackages builds what a release of the packages would, without releasing it, so
+// that it needs neither a tag nor a token.
+func runBuildPackages(packages []string) error {
+	if err := setupContainerEnvironment(); err != nil {
+		return err
+	}
+	setupNixConfig()
+	packages, err := selectPackages(packages)
+	if err != nil {
+		return err
+	}
+	if len(packages) == 0 {
+		return errors.New("no packages to build")
+	}
+	expanded, err := expandPackages(packages, true, nixListPackages)
+	if err != nil {
+		return err
+	}
+	return buildPackages(expanded, nixRunAttached)
+}
+
+// selectPackages resolves the attribute paths of the requested packages, or of the default
+// package when none are requested.
+func selectPackages(packages []string) ([]string, error) {
+	system := cachedNixSystem(nixSystem)
+	if len(packages) == 0 {
+		return defaultPackages(system, nixSystemHasPackages)
+	}
+	return resolvePackages(packages, nixPkgExists, system), nil
 }
 
 // releasePublisher publishes a prepared release. unpublished reports a publication's
@@ -685,24 +723,50 @@ func releasedPathDependencyVersion(publication packagePublication, name string, 
 // keeping the order their tags were resolved in. Releases that depend on each other
 // keep that order.
 func orderReleases(prepared []preparedRelease, dependencies [][]int) []int {
-	placed := make([]bool, len(prepared))
-	order := make([]int, 0, len(prepared))
-	for len(order) < len(prepared) {
+	return orderByDependencies(dependencies, func(index int) {
+		warn("release %s depends on a release that depends on it; releasing it in the order listed", prepared[index].tag.full)
+	})
+}
+
+// orderByDependencies returns the indexes of dependencies so that each follows those it
+// depends on, otherwise in order. It breaks a cycle by placing the first one in it before
+// those it depends on, for which it calls cycle.
+func orderByDependencies(dependencies [][]int, cycle func(index int)) []int {
+	placed := make([]bool, len(dependencies))
+	order := make([]int, 0, len(dependencies))
+	for len(order) < len(dependencies) {
 		next := -1
-		for index := range prepared {
+		for index := range dependencies {
 			if !placed[index] && !slices.ContainsFunc(dependencies[index], func(dependency int) bool { return !placed[dependency] }) {
 				next = index
 				break
 			}
 		}
 		if next < 0 {
-			next = slices.Index(placed, false)
-			warn("release %s depends on a release that depends on it; releasing it in the order listed", prepared[next].tag.full)
+			next = firstInCycle(dependencies, placed)
+			cycle(next)
 		}
 		placed[next] = true
 		order = append(order, next)
 	}
 	return order
+}
+
+// firstInCycle returns the lowest index in a cycle of those that aren't placed, each of
+// which depends on another. The first of them may only depend on a cycle.
+func firstInCycle(dependencies [][]int, placed []bool) int {
+	follow := func(index int) int {
+		return dependencies[index][slices.IndexFunc(dependencies[index], func(dependency int) bool { return !placed[dependency] })]
+	}
+	member := slices.Index(placed, false)
+	for visited := make([]bool, len(dependencies)); !visited[member]; member = follow(member) {
+		visited[member] = true
+	}
+	first := member
+	for index := follow(member); index != member; index = follow(index) {
+		first = min(first, index)
+	}
+	return first
 }
 
 // releaseGroups resolves the release tag of each package and groups packages by tag.
@@ -1085,8 +1149,12 @@ func loadReleasePackage(pkg string) (releasePackagePlan, error) {
 	}, nil
 }
 
-func prepareReleasePackages(packages []string) []releasePackagePlan {
-	return prepareReleasePackagesWith(packages, loadReleasePackage)
+func prepareReleasePackages(packages []flakePackage) []releasePackagePlan {
+	paths := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		paths = append(paths, pkg.path)
+	}
+	return prepareReleasePackagesWith(paths, loadReleasePackage)
 }
 
 func prepareReleasePackagesWith(packages []string, load releasePackageLoader) []releasePackagePlan {

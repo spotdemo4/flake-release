@@ -396,31 +396,32 @@ func nixBundleAppImage(pkg string) (string, error) {
 	return files[0], nil
 }
 
-func nixRun(args ...string) error {
+// nixRunAttached runs nix with its output on standard error, as it comes.
+func nixRunAttached(args ...string) error {
 	cmd := exec.CommandContext(context.Background(), "nix", args...)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return nixCommandError(nixCommandString(args...), err, "")
+	}
+	return nil
+}
+
+func nixRun(args ...string) error {
 	command := nixCommandString(args...)
 
 	if os.Getenv("DEBUG") != "" {
 		detail("command: %s", command)
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return nixCommandError(command, err, "")
-		}
-		return nil
+		return nixRunAttached(args...)
 	}
 
 	if os.Getenv("CI") != "" {
 		fmt.Fprintf(os.Stderr, "::group::%s\n", command)
 		defer fmt.Fprintln(os.Stderr, "::endgroup::")
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return nixCommandError(command, err, "")
-		}
-		return nil
+		return nixRunAttached(args...)
 	}
 
+	cmd := exec.CommandContext(context.Background(), "nix", args...)
 	output := newTailBuffer(nixDiagnosticLimit)
 	cmd.Stdout = output
 	cmd.Stderr = output

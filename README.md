@@ -44,10 +44,31 @@ Lines already in the section are kept, so runners that release different package
 
 ```sh
 flake-release [packages...] [--dry-run] [--bundle-appimage]
+flake-release --build [packages...]
 flake-release --version
 ```
 
 Packages are flake attribute paths such as `packages.x86_64-linux.server`. If a package isn't found, the current system is inserted after its first attribute, so `packages.server.x86_64-unknown-linux-musl` resolves to `packages.x86_64-linux.server.x86_64-unknown-linux-musl` on `x86_64-linux`.
+
+### Package groups
+
+An attribute that is a set of packages selects every package in it, and in the sets in it. A flake can therefore say what it releases, instead of a workflow listing it:
+
+```nix
+releases.x86_64-linux = with self.packages.x86_64-linux; {
+  server = {
+    inherit server;
+    windows = server.x86_64-w64-mingw32;
+  };
+  cli = { inherit cli cli-npm; };
+};
+```
+
+`flake-release releases.server` releases both packages of `server`, `releases.x86_64-linux.server.server` and `releases.x86_64-linux.server.windows`, and `flake-release releases.x86_64-linux` releases every group. Packages are released in the order of their names, except that one is released after those it [depends on](#multiple-releases). When a package in a group can't be evaluated, none of the group is released.
+
+### Building without releasing
+
+`flake-release --build [packages...]` builds what a release of the packages builds with Nix, which is every output and the `src` that package registries get, without publishing anything. It needs neither a tag nor a token, so a workflow can run it before it tags a version, when a package that doesn't build can still be fixed. When a package fails to build, the others are still built, and the run fails. A package that can't be evaluated fails the run before anything is built. It doesn't run the [registry dry runs](#multiple-releases) that `--dry-run` does, nor bundle AppImages, which `--bundle-appimage` only does in a release.
 
 ### Release plan
 
@@ -168,7 +189,7 @@ When no packages are selected and the flake provides none for the current system
 
 Every release in a run is prepared before anything is published: package metadata, versions, and tag namespaces are validated, changelogs are written, and container image destinations are checked. Registry dry runs and package builds, such as `cargo publish --dry-run`, `npm ci`, and Maven Central bundles, run just before each release publishes, since they may need packages that an earlier release in the same run publishes.
 
-Releases are published in the order their tags are resolved, except that a release follows the releases it depends on: those publishing a Cargo dependency, an npm dependency, peer dependency or optional dependency, a Go module requirement, a Gleam or rebar3 dependency, which may be a package of either, a Swift registry dependency, or a .NET package or project reference, of one of its packages. When a release fails, the releases that depend on it are skipped, while unrelated releases are still published, and the run fails. A summary lists each release as released, failed, or skipped.
+Releases are published in the order their tags are resolved, except that a release follows the releases it depends on: those publishing a Cargo dependency, an npm dependency, peer dependency or optional dependency, a Go module requirement, a Gleam or rebar3 dependency, which may be a package of either, a Swift registry dependency, or a .NET package or project reference, of one of its packages. Packages in the same release are published to a registry in the same way, and otherwise in the order they are selected, but all of them are verified before the first is published. Give a package its own tag when verifying it needs another one from the registry, as `cargo publish --dry-run` does for the crates it depends on. When a release fails, the releases that depend on it are skipped, while unrelated releases are still published, and the run fails. A summary lists each release as released, failed, or skipped.
 
 #### Scoped release tags
 
