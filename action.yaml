@@ -192,7 +192,7 @@ inputs:
 
 runs:
   using: docker
-  image: docker://ghcr.io/spotdemo4/flake-release:0.58.0
+  image: docker://ghcr.io/spotdemo4/flake-release:0.59.0
   env:
     PACKAGES: ${{ inputs.packages }}
     GIT_TYPE: ${{ inputs.git_type }}
