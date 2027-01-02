@@ -49,6 +49,8 @@ type registryVersion struct {
 	// missingPublications are the Gradle publications the git host's registry lacks,
 	// when it already has some of them.
 	missingPublications []gradlePublication
+	// partlyServed is set when Maven Central has some of the Gradle publications.
+	partlyServed bool
 }
 
 // checkRegistries asks each publication's registry whether it already has the version,
@@ -129,6 +131,9 @@ func (set *packagePublicationSet) checkRegistry(publication *packagePublication)
 			publication.publishTasks = append(publication.publishTasks, gradle.task)
 		}
 		status("%s has only some of its publications, so only the missing ones are published: %s", registry, strings.Join(missing, ", "))
+	case existing.partlyServed:
+		status("%s has only some of its publications, so only what it lacks of the build is published", registry)
+		publication.partlyServed = true
 	default:
 		status("%s does not have it yet", registry)
 	}
@@ -333,8 +338,9 @@ func lookupPkgGoDev(modulePath string, version string) (registryVersion, error) 
 // lookup, since a multi-project build may publish only its subprojects, none named
 // after the root project. The registry has the version once it has every publication.
 // When the git host's registry has only some of them, the missing ones are returned so
-// that only they are published. The Central Portal publishes a deployment as a whole,
-// so it shouldn't have only some of them, and the build is published to it again.
+// that only they are published. Maven Central may have only some of them because the build
+// doesn't publish the others, such as those of a project that is released from its own
+// directory, so what it lacks is only known once the version is built.
 func (set *packagePublicationSet) lookupGradlePublications(publication *packagePublication, lookup func(mavenCoordinates) (registryVersion, error)) (registryVersion, error) {
 	publications, err := set.listGradlePublications(publication)
 	if err != nil {
@@ -363,7 +369,7 @@ func (set *packagePublicationSet) lookupGradlePublications(publication *packageP
 			coordinates = append(coordinates, gradle.coordinates.String())
 		}
 		status("only some of its publications are there; missing %s", strings.Join(coordinates, ", "))
-		return registryVersion{}, nil
+		return registryVersion{partlyServed: true}, nil
 	}
 }
 
