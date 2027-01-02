@@ -349,11 +349,7 @@ func Run(args []string) error {
 	}
 	// A flake without packages still gets a release carrying the changelog.
 	changelogOnly := len(packages) == 0
-	expanded, err := expandPackages(packages, false, nixListPackages)
-	if err != nil {
-		warn("%v", err)
-	}
-	releasePackages := prepareReleasePackages(expanded)
+	releasePackages := prepareReleasePackages(expandPackages(packages, false, nixListPackages))
 
 	groups, err := releaseGroups(changelogOnly, releasePackages, hint, nixPackageSourcePath)
 	if err != nil {
@@ -367,33 +363,25 @@ func Run(args []string) error {
 	links := newPullRequestLinker(cfg, provider)
 	// Every release is prepared and validated before anything is published. Registry
 	// dry runs, which may need packages from earlier releases, run as each one publishes.
-	prepared := make([]preparedRelease, 0, len(groups))
+	prepared := prepareReleases(groups, func(group releaseGroup) (preparedRelease, error) {
+		return prepareRelease(cfg, provider, group, changelogOnly, links)
+	}, func(group releaseGroup) *packagePublicationSet {
+		return declaredPublications(cfg, provider, group, nixPkgSrc)
+	}, sync.OnceValues(gitReachableReleaseTags))
 	defer func() {
 		for _, ready := range prepared {
 			ready.Close()
 		}
 	}()
-	for _, group := range groups {
-		if len(groups) > 1 {
-			section("Preparing release %s", group.tag.full)
-		}
-		ready, err := prepareRelease(cfg, provider, group, changelogOnly, links)
-		prepared = append(prepared, ready)
-		if err != nil {
-			return err
-		}
-	}
-	if err := resolvePathDependencies(prepared, sync.OnceValues(gitReachableReleaseTags)); err != nil {
-		return err
-	}
 
+	retain = safeRetention(retain, prepared)
 	proceed, err := confirmReleases(cfg, provider, retain, prepared, nixPkgSrc, ask, os.Stdin)
 	if err != nil {
-		return err
+		return errors.Join(preparationErrors(prepared), err)
 	}
 	if !proceed {
 		info("aborted")
-		return nil
+		return preparationErrors(prepared)
 	}
 
 	return publishReleases(cfg, prepared, func(ready preparedRelease, unpublished func(packagePublication) []string) error {
@@ -415,8 +403,8 @@ func runBuildPackages(packages []string) error {
 	if len(packages) == 0 {
 		return errors.New("no packages to build")
 	}
-	expanded, err := expandPackages(packages, true, nixListPackages)
-	if err != nil {
+	expanded := expandPackages(packages, true, nixListPackages)
+	if err := evaluationErrors(expanded); err != nil {
 		return err
 	}
 	return buildPackages(expanded, nixRunAttached)
@@ -436,26 +424,149 @@ func selectPackages(packages []string) ([]string, error) {
 // dependencies that earlier releases in the run should have published but did not.
 type releasePublisher func(ready preparedRelease, unpublished func(packagePublication) []string) error
 
+// prepareReleases prepares every group with prepare, and replaces the path dependencies of
+// its packages. A release that can't be prepared has its error, and otherwise what declared
+// says it publishes, so that the releases that depend on it are skipped.
+func prepareReleases(groups []releaseGroup, prepare func(releaseGroup) (preparedRelease, error), declared func(releaseGroup) *packagePublicationSet, releasedTags func() ([]releaseTag, error)) []preparedRelease {
+	prepared := make([]preparedRelease, 0, len(groups))
+	var onlyDeclared []int
+	for index, group := range groups {
+		ready := preparedRelease{releaseGroup: group}
+		if ready.err == nil {
+			if len(groups) > 1 {
+				section("Preparing release %s", group.name())
+			}
+			var err error
+			if ready, err = prepare(group); err != nil {
+				ready.err = err
+				warn("release %s failed: %v", group.name(), err)
+			}
+		}
+		if ready.err != nil && ready.publications == nil {
+			ready.publications = declared(group)
+			onlyDeclared = append(onlyDeclared, index)
+		}
+		prepared = append(prepared, ready)
+	}
+	dropProvidedPublications(prepared, onlyDeclared)
+	for index := range prepared {
+		ready := &prepared[index]
+		if ready.err != nil {
+			continue
+		}
+		if ready.err = resolvePathDependencies(prepared, index, releasedTags); ready.err != nil {
+			warn("release %s failed: %v", ready.name(), ready.err)
+		}
+	}
+	return prepared
+}
+
+// dropProvidedPublications removes, from the failed releases at indexes, the publications
+// that a prepared release also has, as when two packages share a source. The releases that
+// depend on them need only the prepared release.
+func dropProvidedPublications(prepared []preparedRelease, indexes []int) {
+	for _, index := range indexes {
+		set := prepared[index].publications
+		if set == nil {
+			continue
+		}
+		set.packages = slices.DeleteFunc(set.packages, func(declared packagePublication) bool {
+			return slices.ContainsFunc(prepared, func(ready preparedRelease) bool {
+				return ready.err == nil && slices.ContainsFunc(ready.publicationList(), func(provided packagePublication) bool {
+					return provided.provides(declared.kind, declared.registry, declared.manifestName)
+				})
+			})
+		})
+	}
+}
+
+// safeRetention returns retain, or 0 to keep the artifacts of older releases when a
+// package failed before its release tag was known. It is missing from whichever release it
+// belongs to, so an older release may have its only artifacts.
+func safeRetention(retain int, prepared []preparedRelease) int {
+	if retain <= 0 {
+		return retain
+	}
+	var names []string
+	for _, ready := range prepared {
+		if ready.err != nil && ready.tag.full == "" {
+			names = append(names, ready.name())
+		}
+	}
+	if len(names) == 0 {
+		return retain
+	}
+	warn("not cleaning up old artifacts, since a release may be missing packages that failed: %s", strings.Join(names, ", "))
+	return 0
+}
+
+// preparationErrors joins the errors of the releases that could not be prepared.
+func preparationErrors(prepared []preparedRelease) error {
+	var errs error
+	for _, ready := range prepared {
+		err := ready.err
+		// The error of a package without a tag names the package.
+		if err != nil && len(prepared) > 1 && ready.tag.full != "" {
+			err = fmt.Errorf("%s: %w", ready.tag.full, err)
+		}
+		errs = errors.Join(errs, err)
+	}
+	return errs
+}
+
+// unpreparedReleases reports which releases can't be published because they, or releases
+// they depend on, directly or not, could not be prepared.
+func unpreparedReleases(prepared []preparedRelease, dependencies [][]int) []bool {
+	failed := make([]bool, len(prepared))
+	for index, ready := range prepared {
+		failed[index] = ready.err != nil
+	}
+	for changed := true; changed; {
+		changed = false
+		for index := range prepared {
+			if !failed[index] && slices.ContainsFunc(dependencies[index], func(dependency int) bool { return failed[dependency] }) {
+				failed[index] = true
+				changed = true
+			}
+		}
+	}
+	return failed
+}
+
+// failedDependencies describes which of the releases at indexes failed, or returns "" when
+// none did.
+func failedDependencies(prepared []preparedRelease, indexes []int, failed []bool) string {
+	var names []string
+	for _, index := range indexes {
+		if failed[index] {
+			names = append(names, prepared[index].name())
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return strings.Join(names, ", ") + " failed"
+}
+
 // publishReleases publishes each release after the releases it depends on. A failed
-// release skips the releases that depend on it, but not unrelated ones.
+// release, including one that could not be prepared, skips the releases that depend on it,
+// but not unrelated ones.
 func publishReleases(cfg config, prepared []preparedRelease, publish releasePublisher) error {
 	multiple := len(prepared) > 1
 	dependencies := releaseDependencies(prepared)
 	order := orderReleases(prepared, dependencies)
-	failed := make([]bool, len(prepared))
+	failed := unpreparedReleases(prepared, dependencies)
 	outcomes := make([]string, len(prepared))
-	var errs error
+	errs := preparationErrors(prepared)
 	for _, index := range order {
 		ready := prepared[index]
-		var blockers []string
-		for _, dependency := range dependencies[index] {
-			if failed[dependency] {
-				blockers = append(blockers, prepared[dependency].tag.full)
-			}
+		if ready.err != nil {
+			outcomes[index] = "failed"
+			continue
 		}
 		var reasons []string
-		if len(blockers) > 0 {
-			reasons = append(reasons, strings.Join(blockers, ", ")+" failed")
+		if reason := failedDependencies(prepared, dependencies[index], failed); reason != "" {
+			reasons = append(reasons, reason)
 		} else if !cfg.dryRun {
 			reasons = append(awaitStagedDependencies(cfg, ready, prepared, dependencies[index]), awaitIndexedDependencies(ready, prepared, dependencies[index])...)
 		}
@@ -493,7 +604,7 @@ func publishReleases(cfg config, prepared []preparedRelease, publish releasePubl
 	if multiple {
 		section("Release summary")
 		for _, index := range order {
-			item("%s", prepared[index].tag.full)
+			item("%s", prepared[index].name())
 			switch staged := prepared[index].stagedPublications(); {
 			case outcomes[index] != "released":
 				itemWarn("%s", outcomes[index])
@@ -603,6 +714,12 @@ func publicationDependencyKey(kind packageKind, name string) string {
 	return string(packageEcosystem(kind)) + "\x00" + name
 }
 
+// provides reports whether the publication publishes the package name to registry for
+// packages of kind to depend on.
+func (publication packagePublication) provides(kind packageKind, registry packageRegistry, name string) bool {
+	return publication.registry == registry && packageEcosystem(publication.kind) == packageEcosystem(kind) && publication.manifestName == name
+}
+
 // needsFromRegistry reports whether verifying the publication needs its registry to
 // serve the package name.
 func (publication packagePublication) needsFromRegistry(name string) bool {
@@ -624,31 +741,36 @@ func publicationDependenciesIn(publication packagePublication, prepared []prepar
 	return names
 }
 
-// resolvePathDependencies replaces each path dependency of a package with a registry
-// requirement on the package that another release in the run publishes, starting at
-// that release's version. A path dependency that no other release publishes is required
-// from the version already released from its path, which releasedTags must show. Any
-// other path dependency is an error, since the registry would refuse it.
-func resolvePathDependencies(prepared []preparedRelease, releasedTags func() ([]releaseTag, error)) error {
-	for index, ready := range prepared {
-		packages := ready.publicationList()
-		for packageIndex := range packages {
-			publication := &packages[packageIndex]
-			if len(publication.pathDependencies) == 0 {
-				continue
-			}
-			names := slices.Sorted(maps.Keys(publication.pathDependencies))
-			versions := make(map[string]string, len(names))
-			for _, name := range names {
-				version, err := pathDependencyVersion(*publication, name, prepared, index, releasedTags)
-				if err != nil {
-					return fmt.Errorf("%s package %s at %s: %w", publication.kind, publication.name, publication.source, err)
-				}
-				versions[name] = version
-			}
-			if err := publication.resolvePathDependencies(versions); err != nil {
+// resolvePathDependencies replaces each path dependency of a package in the release at
+// index with a registry requirement on the package that another release in the run
+// publishes, starting at that release's version. A path dependency that no other release
+// publishes is required from the version already released from its path, which
+// releasedTags must show. Any other path dependency is an error, since the registry would
+// refuse it. A package with a path dependency that only a failed release publishes is left
+// as it is, since its release is skipped.
+func resolvePathDependencies(prepared []preparedRelease, index int, releasedTags func() ([]releaseTag, error)) error {
+	packages := prepared[index].publicationList()
+	for packageIndex := range packages {
+		publication := &packages[packageIndex]
+		if len(publication.pathDependencies) == 0 {
+			continue
+		}
+		names := slices.Sorted(maps.Keys(publication.pathDependencies))
+		versions := make(map[string]string, len(names))
+		skipped := false
+		for _, name := range names {
+			version, err := pathDependencyVersion(*publication, name, prepared, index, releasedTags)
+			if err != nil {
 				return fmt.Errorf("%s package %s at %s: %w", publication.kind, publication.name, publication.source, err)
 			}
+			versions[name] = version
+			skipped = skipped || version == ""
+		}
+		if skipped {
+			continue
+		}
+		if err := publication.resolvePathDependencies(versions); err != nil {
+			return fmt.Errorf("%s package %s at %s: %w", publication.kind, publication.name, publication.source, err)
 		}
 	}
 	return nil
@@ -656,23 +778,31 @@ func resolvePathDependencies(prepared []preparedRelease, releasedTags func() ([]
 
 // pathDependencyVersion returns the version that another release in prepared publishes
 // of publication's path dependency name to the same registry, or otherwise the version
-// already released from its path.
+// already released from its path. It returns "" when only a release that failed publishes it.
 func pathDependencyVersion(publication packagePublication, name string, prepared []preparedRelease, index int, releasedTags func() ([]releaseTag, error)) (string, error) {
 	path := publication.pathDependencies[name]
 	provides := func(provided packagePublication) bool {
-		return provided.registry == publication.registry && packageEcosystem(provided.kind) == packageEcosystem(publication.kind) && provided.manifestName == name
+		return provided.provides(publication.kind, publication.registry, name)
 	}
+	failed := false
 	for providerIndex, ready := range prepared {
 		if providerIndex == index {
 			continue
 		}
 		for _, provided := range ready.publicationList() {
 			if provides(provided) {
+				if ready.err != nil {
+					failed = true
+					break
+				}
 				// Every package in a release has its version, even those that only
 				// learn it once verification builds them.
 				return firstNonEmpty(provided.version, ready.tag.version), nil
 			}
 		}
+	}
+	if failed {
+		return "", nil
 	}
 	if slices.ContainsFunc(prepared[index].publicationList(), provides) {
 		return "", fmt.Errorf("dependency %s from path %q is published by the same release, so it can't be published first; release it with its own tag", name, path)
@@ -771,7 +901,8 @@ func firstInCycle(dependencies [][]int, placed []bool) int {
 
 // releaseGroups resolves the release tag of each package and groups packages by tag.
 // A changelog-only release uses the tag hint, or the latest Git tag. It returns no
-// groups and no error when an unscoped CI tag tags none of the packages on HEAD.
+// groups and no error when an unscoped CI tag tags none of the packages on HEAD. A package
+// that can't be released has a group with its error.
 func releaseGroups(changelogOnly bool, packages []releasePackagePlan, hint *tagHint, sourcePath packageSourcePath) ([]releaseGroup, error) {
 	if changelogOnly {
 		if hint != nil {
@@ -802,10 +933,7 @@ func releaseGroups(changelogOnly bool, packages []releasePackagePlan, hint *tagH
 	if err != nil {
 		return nil, err
 	}
-	groups, untagged, err := groupReleasePackages(packages, hint, tags, sourcePath)
-	if err != nil {
-		return nil, err
-	}
+	groups, untagged := groupReleasePackages(packages, hint, tags, sourcePath)
 	if len(groups) == 0 {
 		// A base tag that tags none of the selected packages is a normal outcome for a
 		// monorepo whose workflow runs on it, as when it only tags a package that isn't
@@ -835,7 +963,8 @@ func nixPackageSourcePath(plan releasePackagePlan) string {
 }
 
 // preparedRelease is a release group ready to publish: its package publications are
-// validated, its changelog is written, and its image destinations are checked.
+// validated, its changelog is written, and its image destinations are checked. One with
+// an error isn't, and its publications may only have what orders releases.
 type preparedRelease struct {
 	releaseGroup
 	changelogOnly   bool
@@ -1125,6 +1254,8 @@ type releasePackagePlan struct {
 	// releaseNamespaceErr is why meta.releaseNamespace could not be read; it fails tag
 	// resolution rather than skipping the package.
 	releaseNamespaceErr error
+	// err is why the package could not be evaluated, or nil. Only pkg is set with it.
+	err error
 }
 
 type releasePackageLoader func(string) (releasePackagePlan, error)
@@ -1150,30 +1281,35 @@ func loadReleasePackage(pkg string) (releasePackagePlan, error) {
 }
 
 func prepareReleasePackages(packages []flakePackage) []releasePackagePlan {
-	paths := make([]string, 0, len(packages))
-	for _, pkg := range packages {
-		paths = append(paths, pkg.path)
-	}
-	return prepareReleasePackagesWith(paths, loadReleasePackage)
+	return prepareReleasePackagesWith(packages, loadReleasePackage)
 }
 
-func prepareReleasePackagesWith(packages []string, load releasePackageLoader) []releasePackagePlan {
+// prepareReleasePackagesWith evaluates the packages, leaving out those with the store path
+// of an earlier one. A package that can't be evaluated is kept, with its error.
+func prepareReleasePackagesWith(packages []flakePackage, load releasePackageLoader) []releasePackagePlan {
 	section("Evaluating packages")
 	storePaths := map[string]string{}
 	plans := make([]releasePackagePlan, 0, len(packages))
 	for _, pkg := range packages {
-		item("%s", pkg)
+		item("%s", pkg.path)
 
-		plan, err := load(pkg)
+		if pkg.err != nil {
+			itemWarn("%v", pkg.err)
+			plans = append(plans, releasePackagePlan{pkg: pkg.path, err: pkg.err})
+			continue
+		}
+		plan, err := load(pkg.path)
 		if err != nil {
-			itemWarn("evaluation failed: %v", err)
+			err = fmt.Errorf("evaluating %s: %w", pkg.path, err)
+			itemWarn("%v", err)
+			plans = append(plans, releasePackagePlan{pkg: pkg.path, err: err})
 			continue
 		}
 		if original, exists := storePaths[plan.storePath]; exists {
 			status("same store path as %s; skipping duplicate", original)
 			continue
 		}
-		storePaths[plan.storePath] = pkg
+		storePaths[plan.storePath] = pkg.path
 		printReleasePackageDetails(plan)
 		plans = append(plans, plan)
 	}

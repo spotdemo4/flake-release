@@ -125,7 +125,7 @@ func TestRebar3CheckoutDependenciesAreReadFromRebar3Config(t *testing.T) {
 func TestRebar3CheckoutDependencyOnRebar3ReleaseIsPublishedFromHex(t *testing.T) {
 	release, manifest := testRebar3CheckoutRelease(t, nil)
 	prepared := []preparedRelease{release, testRebar3Release("a/v1.2.0", "a")}
-	if err := resolvePathDependencies(prepared, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies(prepared, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(manifest)
@@ -164,7 +164,7 @@ func TestRebar3CheckoutDependencyOnRebar3ReleaseIsPublishedFromHex(t *testing.T)
 
 func TestRebar3CheckoutDependencyOnReleasedVersionIsPublishedFromHex(t *testing.T) {
 	release, manifest := testRebar3CheckoutRelease(t, nil)
-	if err := resolvePathDependencies([]preparedRelease{release}, releasedTags("a/v1.0.2", "a/v1.0.3")); err != nil {
+	if err := resolvePathDependencies([]preparedRelease{release}, 0, releasedTags("a/v1.0.2", "a/v1.0.3")); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(manifest)
@@ -178,7 +178,7 @@ func TestRebar3CheckoutDependencyOnReleasedVersionIsPublishedFromHex(t *testing.
 
 func TestRebar3CheckoutDependencyOnUnreleasedVersionIsRejected(t *testing.T) {
 	release, _ := testRebar3CheckoutRelease(t, nil)
-	err := resolvePathDependencies([]preparedRelease{release}, releasedTags("a/v1.0.2"))
+	err := resolvePathDependencies([]preparedRelease{release}, 0, releasedTags("a/v1.0.2"))
 	if err == nil || !strings.Contains(err.Error(), `dependency a from path "../a" is at 1.0.3, which has no release tag`) {
 		t.Fatalf("error = %v; want the unreleased checkout rejected", err)
 	}
@@ -193,7 +193,7 @@ func TestRebar3CheckoutDependencyKeepsItsHexPackageName(t *testing.T) {
 		t.Fatalf("dependencies = %v; want a's package a_pkg", publication.dependencies)
 	}
 	prepared := []preparedRelease{release, testRebar3Release("a/v1.2.0", "a_pkg")}
-	if err := resolvePathDependencies(prepared, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies(prepared, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(manifest)
@@ -216,7 +216,7 @@ func TestRebar3CheckoutWithARequirementIsOnlyOrdered(t *testing.T) {
 	if !slices.Equal(publication.dependencies, []string{"a"}) || publication.pathDependencies != nil {
 		t.Fatalf("dependencies = %v, path dependencies = %v; want a from hex.pm only", publication.dependencies, publication.pathDependencies)
 	}
-	if err := resolvePathDependencies([]preparedRelease{release}, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies([]preparedRelease{release}, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(manifest); string(data) != "{deps, [{a, \"~> 1.0\"}]}.\n" {
@@ -264,7 +264,7 @@ func TestRebar3CheckoutDependencyKeepsItsAtomsValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared := []preparedRelease{release, testRebar3Release("a/v1.2.0", "Pkg")}
-	if err := resolvePathDependencies(prepared, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies(prepared, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(manifest)

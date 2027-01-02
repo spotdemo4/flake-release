@@ -721,10 +721,13 @@ func (publication *packagePublication) awaitNuGetOrg(set *packagePublicationSet)
 	}
 }
 
-// nuGetProject is the part of a project file that says whether it can be packed.
+// nuGetProject is the part of a project file that says whether it can be packed, and as
+// which package.
 type nuGetProject struct {
 	SDK            string `xml:"Sdk,attr"`
 	PropertyGroups []struct {
+		PackageID     string `xml:"PackageId"`
+		AssemblyName  string `xml:"AssemblyName"`
 		IsPackable    string `xml:"IsPackable"`
 		IsTestProject string `xml:"IsTestProject"`
 	} `xml:"PropertyGroup"`

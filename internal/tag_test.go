@@ -446,10 +446,7 @@ func TestGroupReleasePackagesGroupsByTag(t *testing.T) {
 		{pkg: "packages.unreleased", pname: "unreleased", version: "0.0.1"},
 	}
 
-	groups, _, err := groupReleasePackages(plans, nil, tags, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	groups, _ := groupReleasePackages(plans, nil, tags, nil)
 	if len(groups) != 2 {
 		t.Fatalf("groupReleasePackages() returned %d groups; want 2", len(groups))
 	}
@@ -462,16 +459,29 @@ func TestGroupReleasePackagesGroupsByTag(t *testing.T) {
 	}
 }
 
-func TestGroupReleasePackagesReportsEveryAmbiguity(t *testing.T) {
-	tags := parseReleaseTags("a/v1.0.0", "b/v1.0.0", "a/v2.0.0", "b/v2.0.0")
+func TestGroupReleasePackagesKeepsFailuresApart(t *testing.T) {
+	tags := parseReleaseTags("a/v1.0.0", "b/v1.0.0", "a/v2.0.0", "b/v2.0.0", "v3.0.0")
 	plans := []releasePackagePlan{
 		{pkg: "packages.one", pname: "one", version: "1.0.0"},
+		{pkg: "packages.broken", err: errors.New("evaluating packages.broken: failed")},
 		{pkg: "packages.two", pname: "two", version: "2.0.0"},
+		{pkg: "packages.three", pname: "three", version: "3.0.0"},
 	}
 
-	_, _, err := groupReleasePackages(plans, nil, tags, nil)
-	if err == nil || !strings.Contains(err.Error(), "packages.one") || !strings.Contains(err.Error(), "packages.two") {
-		t.Fatalf("groupReleasePackages() error = %v; want both ambiguities", err)
+	groups, untagged := groupReleasePackages(plans, nil, tags, nil)
+	if untagged {
+		t.Fatal("groupReleasePackages() reported every package untagged")
+	}
+	if len(groups) != len(plans) {
+		t.Fatalf("groupReleasePackages() = %+v; want a group for each package", groups)
+	}
+	for index, group := range groups[:3] {
+		if pkg := plans[index].pkg; group.name() != pkg || group.err == nil || !strings.Contains(group.err.Error(), pkg) {
+			t.Fatalf("group %d = %s with error %v; want an error for %s", index, group.name(), group.err, pkg)
+		}
+	}
+	if group := groups[3]; group.name() != "v3.0.0" || group.err != nil {
+		t.Fatalf("group = %s with error %v; want v3.0.0", group.name(), group.err)
 	}
 }
 
@@ -489,10 +499,7 @@ func TestGroupReleasePackagesFromUnscopedCITag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	groups, _, err := groupReleasePackages(plans, hint, tags, func(plan releasePackagePlan) string { return sources[plan.pkg] })
-	if err != nil {
-		t.Fatal(err)
-	}
+	groups, _ := groupReleasePackages(plans, hint, tags, func(plan releasePackagePlan) string { return sources[plan.pkg] })
 	var got []string
 	for _, group := range groups {
 		for _, plan := range group.packages {
@@ -537,10 +544,7 @@ func TestGroupReleasePackagesFromUnscopedCITagWithOtherVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	groups, _, err := groupReleasePackages(plans, hint, tags, func(plan releasePackagePlan) string { return sources[plan.pkg] })
-	if err != nil {
-		t.Fatal(err)
-	}
+	groups, _ := groupReleasePackages(plans, hint, tags, func(plan releasePackagePlan) string { return sources[plan.pkg] })
 	var got []string
 	for _, group := range groups {
 		for _, plan := range group.packages {
@@ -568,15 +572,12 @@ func TestGroupReleasePackagesWithReleaseNamespacesFromUnscopedCITag(t *testing.T
 		t.Fatal(err)
 	}
 
-	groups, untagged, err := groupReleasePackages(plans, hint, tags, func(plan releasePackagePlan) string {
+	groups, untagged := groupReleasePackages(plans, hint, tags, func(plan releasePackagePlan) string {
 		if plan.releaseNamespace != "" {
 			t.Fatalf("source path requested for %s, which sets a release namespace", plan.pkg)
 		}
 		return ""
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if untagged {
 		t.Fatal("groupReleasePackages() reported every package untagged")
 	}
@@ -605,10 +606,7 @@ func TestGroupReleasePackagesWithReleaseNamespacesUntaggedOnHead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	groups, untagged, err := groupReleasePackages(plans, hint, tags, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	groups, untagged := groupReleasePackages(plans, hint, tags, nil)
 	if len(groups) != 0 || !untagged {
 		t.Fatalf("groupReleasePackages() = %+v, untagged %t; want no groups, every package untagged", groups, untagged)
 	}

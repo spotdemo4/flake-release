@@ -94,12 +94,22 @@ func TestExpandPackages(t *testing.T) {
 			return []flakePackage{{path: attribute}}, nil
 		}
 	}
-	got, err := expandPackages([]string{"one", "broken", "group"}, true, list)
-	if want := []flakePackage{{path: "one"}, {path: "group.a", source: true}, {path: "group.b"}}; !slices.Equal(got, want) {
+	got := expandPackages([]string{"one", "broken", "group"}, true, list)
+	err := evaluationErrors(got)
+	if err == nil || err.Error() != "evaluating broken: evaluation failed" {
+		t.Fatalf("evaluationErrors() = %v; want one naming the broken attribute", err)
+	}
+	for index := range got {
+		if failed := got[index].path == "broken"; failed != (got[index].err != nil) {
+			t.Fatalf("%s error = %v", got[index].path, got[index].err)
+		}
+		got[index].err = nil
+	}
+	if want := []flakePackage{{path: "one"}, {path: "broken"}, {path: "group.a", source: true}, {path: "group.b"}}; !slices.Equal(got, want) {
 		t.Fatalf("expandPackages() = %v; want %v", got, want)
 	}
-	if err == nil || !strings.Contains(err.Error(), "evaluating broken: evaluation failed") {
-		t.Fatalf("expandPackages() error = %v; want one naming the broken attribute", err)
+	if err := evaluationErrors(got); err != nil {
+		t.Fatalf("evaluationErrors() = %v; want nil", err)
 	}
 }
 

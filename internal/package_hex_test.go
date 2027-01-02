@@ -528,7 +528,7 @@ func TestGleamPathDependencyOnReleasedVersionIsPublishedFromHex(t *testing.T) {
 			if test.path != "" {
 				gleam.publications.packages[0].pathDependencies["a"] = test.path
 			}
-			if err := resolvePathDependencies([]preparedRelease{gleam}, releasedTags(test.tags...)); err != nil {
+			if err := resolvePathDependencies([]preparedRelease{gleam}, 0, releasedTags(test.tags...)); err != nil {
 				t.Fatal(err)
 			}
 			if got := gleamDependency(t, manifest, "a"); got != ">= 1.0.3 and < 2.0.0" {
@@ -581,7 +581,7 @@ func TestGleamPathDependencyOnUnreleasedVersionIsRejected(t *testing.T) {
 			if test.path != "" {
 				gleam.publications.packages[0].pathDependencies["a"] = test.path
 			}
-			err := resolvePathDependencies([]preparedRelease{gleam}, releasedTags(test.tags...))
+			err := resolvePathDependencies([]preparedRelease{gleam}, 0, releasedTags(test.tags...))
 			if err == nil || !strings.Contains(err.Error(), test.err) {
 				t.Fatalf("error = %v; want %q", err, test.err)
 			}
@@ -594,7 +594,7 @@ func TestGleamPathDependencyReleasedInTheRunWinsOverReleasedVersion(t *testing.T
 		"a/gleam.toml": "name = \"a\"\nversion = \"1.2.0\"\n",
 	})
 	prepared := []preparedRelease{gleam, testRebar3Release("a/v1.2.0", "a")}
-	if err := resolvePathDependencies(prepared, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies(prepared, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	if got := gleamDependency(t, manifest, "a"); got != ">= 1.2.0 and < 2.0.0" {
@@ -629,7 +629,7 @@ func testRebar3Release(tag string, name string) preparedRelease {
 func TestGleamPathDependencyOnRebar3ReleaseIsPublishedFromHex(t *testing.T) {
 	gleam, dir := testGleamPathDependencyRelease(t)
 	prepared := []preparedRelease{gleam, testRebar3Release("a/v1.0.0", "a")}
-	if err := resolvePathDependencies(prepared, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies(prepared, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	var gleamConfig struct {
@@ -699,7 +699,7 @@ func TestGleamPathDependencyOnGleamReleaseIsPublishedFromHex(t *testing.T) {
 		}}},
 	}
 	prepared := []preparedRelease{gleam, provider}
-	if err := resolvePathDependencies(prepared, noReleasedTags(t)); err != nil {
+	if err := resolvePathDependencies(prepared, 0, noReleasedTags(t)); err != nil {
 		t.Fatal(err)
 	}
 	var gleamConfig struct {
@@ -731,14 +731,14 @@ func TestGleamPathDependencyOnGleamReleaseIsPublishedFromHex(t *testing.T) {
 
 func TestGleamPathDependencyMustBeReleasedByAnotherRelease(t *testing.T) {
 	gleam, _ := testGleamPathDependencyRelease(t)
-	err := resolvePathDependencies([]preparedRelease{gleam, testRebar3Release("c/v1.0.0", "c")}, noReleasedTags(t))
+	err := resolvePathDependencies([]preparedRelease{gleam, testRebar3Release("c/v1.0.0", "c")}, 0, noReleasedTags(t))
 	if err == nil || !strings.Contains(err.Error(), `dependency a from path "../a" is not published by another release in this run`) {
 		t.Fatalf("error = %v; want unreleased path dependency rejected", err)
 	}
 
 	gleam, _ = testGleamPathDependencyRelease(t)
 	gleam.publications.packages = append(gleam.publications.packages, testRebar3Release("b/v1.0.0", "a").publicationList()...)
-	err = resolvePathDependencies([]preparedRelease{gleam}, noReleasedTags(t))
+	err = resolvePathDependencies([]preparedRelease{gleam}, 0, noReleasedTags(t))
 	if err == nil || !strings.Contains(err.Error(), "published by the same release") {
 		t.Fatalf("error = %v; want path dependency in the same release rejected", err)
 	}

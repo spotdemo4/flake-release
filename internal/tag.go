@@ -12,6 +12,18 @@ import (
 type releaseGroup struct {
 	tag      releaseTag
 	packages []releasePackagePlan
+	// err is why the group can't be released, or nil. A package that can't be evaluated, or
+	// whose tag can't be resolved, has its own group without a tag, so that it fails without
+	// stopping the other releases.
+	err error
+}
+
+// name returns the group's tag, or its package when it has no tag.
+func (group releaseGroup) name() string {
+	if group.tag.full == "" && len(group.packages) > 0 {
+		return group.packages[0].pkg
+	}
+	return group.tag.full
 }
 
 // tagHint is the tag named by TAG or a CI tag event.
@@ -307,19 +319,23 @@ func tagContainingPath(tags []releaseTag, path string) (releaseTag, bool) {
 }
 
 // groupReleasePackages resolves each package's release tag and groups the packages by
-// tag, in the order their tags are first resolved. It also reports whether every
-// package was skipped only because an unscoped CI tag selected it out.
-func groupReleasePackages(plans []releasePackagePlan, hint *tagHint, tags []releaseTag, sourcePath packageSourcePath) ([]releaseGroup, bool, error) {
+// tag, in the order their tags are first resolved. A package that could not be evaluated
+// or whose tag can't be resolved gets a group of its own with the error. It also reports
+// whether every package was skipped only because an unscoped CI tag selected it out.
+func groupReleasePackages(plans []releasePackagePlan, hint *tagHint, tags []releaseTag, sourcePath packageSourcePath) ([]releaseGroup, bool) {
 	section("Matching release tags")
 	var groups []releaseGroup
-	var errs error
 	untagged := 0
 	for _, plan := range plans {
+		if plan.err != nil {
+			groups = append(groups, releaseGroup{packages: []releasePackagePlan{plan}, err: plan.err})
+			continue
+		}
 		item("%s", plan.pkg)
 		tag, skip, err := resolvePackageTag(plan, hint, tags, sourcePath)
 		if err != nil {
 			itemWarn("%v", err)
-			errs = errors.Join(errs, err)
+			groups = append(groups, releaseGroup{packages: []releasePackagePlan{plan}, err: err})
 			continue
 		}
 		if skip.reason != "" {
@@ -331,17 +347,14 @@ func groupReleasePackages(plans []releasePackagePlan, hint *tagHint, tags []rele
 		}
 		detail("tag: %s", tag.full)
 
-		index := slices.IndexFunc(groups, func(group releaseGroup) bool { return group.tag.full == tag.full })
+		index := slices.IndexFunc(groups, func(group releaseGroup) bool { return group.err == nil && group.tag.full == tag.full })
 		if index < 0 {
 			groups = append(groups, releaseGroup{tag: tag})
 			index = len(groups) - 1
 		}
 		groups[index].packages = append(groups[index].packages, plan)
 	}
-	if errs != nil {
-		return nil, false, errs
-	}
-	return groups, len(plans) > 0 && untagged == len(plans), nil
+	return groups, len(plans) > 0 && untagged == len(plans)
 }
 
 // namespaceName returns the last path segment of a tag namespace.

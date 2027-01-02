@@ -594,9 +594,9 @@ func TestDefaultPackagesPropagatesErrors(t *testing.T) {
 	}
 }
 
-func TestPrepareReleasePackagesSkipsEvaluationFailuresAndAliases(t *testing.T) {
+func TestPrepareReleasePackagesKeepsEvaluationFailuresAndSkipsAliases(t *testing.T) {
 	output := captureHumanOutput(t)
-	plans := prepareReleasePackagesWith([]string{"broken", "valid", "alias"}, func(pkg string) (releasePackagePlan, error) {
+	plans := prepareReleasePackagesWith([]flakePackage{{path: "group", err: errors.New("evaluating group: not a package")}, {path: "broken"}, {path: "valid"}, {path: "alias"}}, func(pkg string) (releasePackagePlan, error) {
 		switch pkg {
 		case "broken":
 			return releasePackagePlan{}, errors.New("attribute unavailable")
@@ -618,13 +618,15 @@ func TestPrepareReleasePackagesSkipsEvaluationFailuresAndAliases(t *testing.T) {
 			return releasePackagePlan{}, errors.New("unexpected package")
 		}
 	})
-	if len(plans) != 1 || plans[0].pkg != "valid" {
-		t.Fatalf("prepareReleasePackagesWith() = %#v; want only valid package", plans)
+	if len(plans) != 3 || plans[0].pkg != "group" || plans[0].err == nil || plans[1].pkg != "broken" || plans[1].err == nil || plans[2].pkg != "valid" || plans[2].err != nil {
+		t.Fatalf("prepareReleasePackagesWith() = %#v; want group and broken with errors, and valid", plans)
 	}
 
 	want := "\nEvaluating packages\n" +
+		"  group\n" +
+		"    warning: evaluating group: not a package\n" +
 		"  broken\n" +
-		"    warning: evaluation failed: attribute unavailable\n" +
+		"    warning: evaluating broken: attribute unavailable\n" +
 		"  valid\n" +
 		"    path: /nix/store/valid\n" +
 		"    pname: example\n" +
@@ -643,7 +645,7 @@ func TestPrepareReleasePackagesSkipsEvaluationFailuresAndAliases(t *testing.T) {
 
 func TestPrepareReleasePackagesDeduplicatesEmptyStorePaths(t *testing.T) {
 	captureHumanOutput(t)
-	plans := prepareReleasePackagesWith([]string{"first", "second"}, func(pkg string) (releasePackagePlan, error) {
+	plans := prepareReleasePackagesWith([]flakePackage{{path: "first"}, {path: "second"}}, func(pkg string) (releasePackagePlan, error) {
 		return releasePackagePlan{pkg: pkg}, nil
 	})
 	if len(plans) != 1 || plans[0].pkg != "first" {
@@ -1066,6 +1068,190 @@ func TestPublishReleasesSkipsDependentsOfFailedRelease(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("publishReleases() error = %v; want %q", err, want)
 		}
+	}
+}
+
+// A release that can't be prepared fails the run and skips its dependents, even those that
+// a dependency cycle places first, while unrelated releases are still published.
+func TestPublishReleasesContinuesAfterPreparationFailures(t *testing.T) {
+	output := captureHumanOutput(t)
+	broken := testPreparedRelease("broken/v1.0.0", packageNPM, "broken")
+	broken.err = errors.New("package.json is invalid")
+	prepared := []preparedRelease{
+		{releaseGroup: releaseGroup{packages: []releasePackagePlan{{pkg: "packages.unevaluable"}}, err: errors.New("evaluating packages.unevaluable: failed")}},
+		testPreparedRelease("a/v1.0.0", packageNPM, "a", "b"),
+		testPreparedRelease("b/v1.0.0", packageNPM, "b", "a", "c"),
+		testPreparedRelease("c/v1.0.0", packageNPM, "c", "broken"),
+		broken,
+		testPreparedRelease("ok/v1.0.0", packageNPM, "ok"),
+	}
+	var published []string
+	err := publishReleases(config{}, prepared, func(ready preparedRelease, _ func(packagePublication) []string) error {
+		published = append(published, ready.tag.full)
+		return nil
+	})
+	if got, want := strings.Join(published, ","), "ok/v1.0.0"; got != want {
+		t.Fatalf("published = %s; want %s", got, want)
+	}
+	if err == nil {
+		t.Fatal("publishReleases() returned nil error after preparation failures")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	for _, want := range []string{
+		"evaluating packages.unevaluable: failed",
+		"broken/v1.0.0: package.json is invalid",
+		"c/v1.0.0: skipped because broken/v1.0.0 failed",
+		"a/v1.0.0: skipped because b/v1.0.0 failed",
+	} {
+		if !slices.Contains(lines, want) {
+			t.Fatalf("publishReleases() error = %v; want line %q", err, want)
+		}
+	}
+	for _, want := range []string{"  packages.unevaluable\n    warning: failed\n", "  broken/v1.0.0\n    warning: failed\n", "  ok/v1.0.0\n    released\n"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("output = %s; want %q in the summary", output, want)
+		}
+	}
+}
+
+func TestPrepareReleasesContinuesAfterFailures(t *testing.T) {
+	captureHumanOutput(t)
+	untagged := releaseGroup{packages: []releasePackagePlan{{pkg: "packages.untagged"}}, err: errors.New("ambiguous tag")}
+	groups := []releaseGroup{untagged}
+	for _, tag := range []string{"a/v2.0.0", "b/v1.0.0", "c/v1.0.0", "d/v1.0.0"} {
+		groups = append(groups, releaseGroup{tag: parseReleaseTag(tag)})
+	}
+	gleam, _ := testGleamPathDependencyRelease(t)
+	unreleased, _ := testGleamPathDependencyRelease(t)
+	unreleased.publications.packages[0].pathDependencies = map[string]string{"missing": "../missing"}
+	prepared := prepareReleases(groups, func(group releaseGroup) (preparedRelease, error) {
+		ready := preparedRelease{releaseGroup: group}
+		switch group.tag.full {
+		case "a/v2.0.0":
+			return ready, errors.New("invalid manifest")
+		case "b/v1.0.0":
+			ready.publications = gleam.publications
+		case "c/v1.0.0":
+			ready.publications = unreleased.publications
+		case "d/v1.0.0":
+		default:
+			t.Fatalf("prepared %s, which already failed", group.name())
+		}
+		return ready, nil
+	}, func(group releaseGroup) *packagePublicationSet {
+		if group.tag.full != "a/v2.0.0" {
+			return nil
+		}
+		return &packagePublicationSet{packages: []packagePublication{{kind: packageGleam, registry: registryHexPM, manifestName: "a", version: "2.0.0"}}}
+	}, releasedTags())
+
+	want := map[string]string{"packages.untagged": "ambiguous tag", "a/v2.0.0": "invalid manifest", "b/v1.0.0": "", "c/v1.0.0": "missing", "d/v1.0.0": ""}
+	if len(prepared) != len(want) {
+		t.Fatalf("prepareReleases() returned %d releases; want %d", len(prepared), len(want))
+	}
+	for _, ready := range prepared {
+		message := want[ready.name()]
+		if (ready.err == nil) != (message == "") || (ready.err != nil && !strings.Contains(ready.err.Error(), message)) {
+			t.Errorf("%s error = %v; want %q", ready.name(), ready.err, message)
+		}
+	}
+	// b depends on a, which it finds in the run although a failed.
+	if got := unpreparedReleases(prepared, releaseDependencies(prepared)); !slices.Equal(got, []bool{true, true, true, true, false}) {
+		t.Fatalf("unpreparedReleases() = %t; want only d prepared", got)
+	}
+}
+
+// Two packages that share a source, of which one fails, publish the same package.
+func TestPrepareReleasesKeepsDependentsOfPublishedPackage(t *testing.T) {
+	captureHumanOutput(t)
+	groups := []releaseGroup{
+		{packages: []releasePackagePlan{{pkg: "packages.lib-static"}}, err: errors.New("invalid meta.releaseNamespace")},
+		{tag: parseReleaseTag("lib/v1.0.0")},
+		{tag: parseReleaseTag("app/v1.0.0")},
+		{tag: parseReleaseTag("other/v1.0.0")},
+	}
+	prepared := prepareReleases(groups, func(group releaseGroup) (preparedRelease, error) {
+		switch group.tag.full {
+		case "lib/v1.0.0":
+			return testPreparedRelease(group.tag.full, packageNPM, "lib"), nil
+		case "app/v1.0.0":
+			return testPreparedRelease(group.tag.full, packageNPM, "app", "lib"), nil
+		default:
+			return testPreparedRelease(group.tag.full, packageNPM, "other", "static-only"), nil
+		}
+	}, func(releaseGroup) *packagePublicationSet {
+		return &packagePublicationSet{packages: []packagePublication{{kind: packageNPM, manifestName: "lib"}, {kind: packageNPM, manifestName: "static-only"}}}
+	}, noReleasedTags(t))
+
+	if got := unpreparedReleases(prepared, releaseDependencies(prepared)); !slices.Equal(got, []bool{true, false, false, true}) {
+		t.Fatalf("unpreparedReleases() = %t; want lib-static and its only dependent", got)
+	}
+}
+
+func TestPrepareReleasesSkipsPathDependentsOfPackageWithoutVersion(t *testing.T) {
+	captureHumanOutput(t)
+	gleam, dir := testGleamPathDependencyRelease(t)
+	groups := []releaseGroup{{packages: []releasePackagePlan{{pkg: "packages.a"}}, err: errors.New("evaluating packages.a: failed")}, gleam.releaseGroup}
+	prepared := prepareReleases(groups, func(releaseGroup) (preparedRelease, error) {
+		return gleam, nil
+	}, func(releaseGroup) *packagePublicationSet {
+		return &packagePublicationSet{packages: []packagePublication{{kind: packageGleam, registry: registryHexPM, manifestName: "a"}}}
+	}, noReleasedTags(t))
+
+	if err := prepared[1].err; err != nil {
+		t.Fatalf("release of b failed with %v; want it skipped", err)
+	}
+	err := publishReleases(config{}, prepared, func(ready preparedRelease, _ func(packagePublication) []string) error {
+		t.Fatalf("published %s", ready.name())
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "b/v1.0.0: skipped because packages.a failed") {
+		t.Fatalf("publishReleases() error = %v; want b skipped", err)
+	}
+	if got, ok := gleamDependency(t, filepath.Join(dir, "gleam.toml"), "a").(map[string]any); !ok || got["path"] != "../a" {
+		t.Fatalf("dependency a = %v; want its path", got)
+	}
+}
+
+func TestPathDependencyVersionPrefersPreparedRelease(t *testing.T) {
+	gleam, _ := testGleamPathDependencyRelease(t)
+	failed := testRebar3Release("a/v2.0.0", "a")
+	failed.err = errors.New("failed")
+	prepared := []preparedRelease{failed, gleam, testRebar3Release("a/v1.2.0", "a")}
+	version, err := pathDependencyVersion(gleam.publications.packages[0], "a", prepared, 1, noReleasedTags(t))
+	if err != nil || version != "1.2.0" {
+		t.Fatalf("pathDependencyVersion() = %q, %v; want 1.2.0", version, err)
+	}
+}
+
+func TestSafeRetention(t *testing.T) {
+	output := captureHumanOutput(t)
+	ready := testPreparedRelease("v1.0.0", packageNPM, "app")
+	failed := testPreparedRelease("lib/v1.0.0", packageNPM, "lib")
+	failed.err = errors.New("invalid manifest")
+	unresolved := preparedRelease{releaseGroup: releaseGroup{packages: []releasePackagePlan{{pkg: "packages.ambiguous"}}, err: errors.New("ambiguous tag")}}
+
+	// A release that failed with a known tag is missing as a whole, and isn't cleaned up for.
+	if got := safeRetention(2, []preparedRelease{ready, failed}); got != 2 {
+		t.Fatalf("safeRetention() = %d; want 2", got)
+	}
+	if got := safeRetention(0, []preparedRelease{ready, unresolved}); got != 0 || output.Len() != 0 {
+		t.Fatalf("safeRetention() = %d with output %q; want 0 and no warning when cleanup is off", got, output)
+	}
+	if got := safeRetention(1, []preparedRelease{ready, unresolved}); got != 0 || !strings.Contains(output.String(), "packages.ambiguous") {
+		t.Fatalf("safeRetention() = %d with output %q; want 0 and a warning about packages.ambiguous", got, output)
+	}
+}
+
+func TestPreparationErrorsOfOneRelease(t *testing.T) {
+	failure := errors.New("invalid manifest")
+	ready := preparedRelease{releaseGroup: releaseGroup{tag: parseReleaseTag("v1.0.0"), err: failure}}
+	if err := preparationErrors([]preparedRelease{ready}); err == nil || err.Error() != "invalid manifest" {
+		t.Fatalf("preparationErrors() = %v; want %v", err, failure)
+	}
+	ready.err = nil
+	if err := preparationErrors([]preparedRelease{ready}); err != nil {
+		t.Fatalf("preparationErrors() = %v; want nil", err)
 	}
 }
 

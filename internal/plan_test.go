@@ -182,6 +182,35 @@ func TestPrintPlanNodeColorsMissingVariablesRed(t *testing.T) {
 	}
 }
 
+func TestConfirmReleasesShowsFailedReleases(t *testing.T) {
+	output := captureHumanOutput(t)
+	cfg := planTestConfig()
+	ready := preparedRelease{releaseGroup: releaseGroup{tag: parseReleaseTag("v1.2.3")}, changelogOnly: true}
+	failed := testPreparedRelease("a/v1.0.0", packageCargo, "a")
+	failed.err = errors.New("invalid manifest")
+	prepared := []preparedRelease{failed, testPreparedRelease("b/v1.0.0", packageCargo, "b", "a"), ready}
+
+	proceed, err := confirmReleases(cfg, releaseForgejo, 0, prepared, nil, true, strings.NewReader("y\n"))
+	if err != nil || !proceed {
+		t.Fatalf("confirmReleases() = %t, %v; want true", proceed, err)
+	}
+	want := "\nRelease plan\na/v1.0.0 (failed)\nb/v1.0.0 (skipped because a/v1.0.0 failed)\nv1.2.3 to https://git.example/owner/app\n`-- changelog only\n\nWould you like to proceed? [y/N] "
+	if got := output.String(); !strings.HasSuffix(got, want) {
+		t.Fatalf("output = %q; want it to end with %q", got, want)
+	}
+
+	// Nothing is left to ask about, nor to need a token for.
+	output.Reset()
+	cfg.gitToken = ""
+	proceed, err = confirmReleases(cfg, releaseForgejo, 0, prepared[:2], nil, true, iotest.ErrReader(errors.New("read")))
+	if err != nil || !proceed {
+		t.Fatalf("confirmReleases() = %t, %v; want true", proceed, err)
+	}
+	if strings.Contains(output.String(), "[y/N]") {
+		t.Fatalf("asked for confirmation with nothing to release:\n%s", output)
+	}
+}
+
 func TestConfirmReleasesRequiresReleaseVariables(t *testing.T) {
 	output := captureHumanOutput(t)
 	cfg := planTestConfig()

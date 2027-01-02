@@ -62,12 +62,22 @@ func asksForConfirmation(cfg config, stdinTerminal bool, stderrTerminal bool) (b
 
 // confirmReleases prints what the run releases and where, then reports whether to
 // proceed, which it only asks when ask is set. A dry run publishes nothing, so it
-// proceeds without asking.
+// proceeds without asking, and so does a run whose releases all failed to be prepared.
 func confirmReleases(cfg config, provider releaseProvider, retain int, prepared []preparedRelease, packageSource func(string) (nixSource, error), ask bool, input io.Reader) (bool, error) {
 	// Planning logs the registry lookups it makes, so it finishes before the plan is printed.
 	section("Checking for existing versions")
 	releases := make([]planNode, 0, len(prepared))
-	for _, ready := range prepared {
+	dependencies := releaseDependencies(prepared)
+	failed := unpreparedReleases(prepared, dependencies)
+	for index, ready := range prepared {
+		if ready.err != nil {
+			releases = append(releases, planNode{label: ready.name(), blocked: "failed"})
+			continue
+		}
+		if failed[index] {
+			releases = append(releases, planNode{label: ready.name(), blocked: "skipped because " + failedDependencies(prepared, dependencies[index], failed)})
+			continue
+		}
 		item("%s", ready.tag.full)
 		releases = append(releases, planRelease(cfg, provider, retain, ready, packageSource))
 	}
@@ -75,7 +85,7 @@ func confirmReleases(cfg config, provider releaseProvider, retain int, prepared 
 	for _, release := range releases {
 		printPlanNode(release, "", "")
 	}
-	if cfg.dryRun {
+	if cfg.dryRun || !slices.Contains(failed, false) {
 		return true, nil
 	}
 	// Everything else is published only once the release exists.

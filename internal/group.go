@@ -14,6 +14,8 @@ type flakePackage struct {
 	// source is set when the package's src is a derivation, which a release builds too.
 	// It is only looked up for a build.
 	source bool
+	// err is why the attribute at path could not be evaluated, or nil.
+	err error
 }
 
 // packageGroupFunction lists the packages in a flake attribute: itself when it is one, and
@@ -75,14 +77,13 @@ func quoteAttribute(name string) string {
 }
 
 // expandPackages replaces each attribute that is a set of packages with the packages in it.
-// The error has every attribute that could not be evaluated, which are left out.
-func expandPackages(attributes []string, sources bool, list packageLister) ([]flakePackage, error) {
+// An attribute that could not be evaluated is kept, with its error.
+func expandPackages(attributes []string, sources bool, list packageLister) []flakePackage {
 	var expanded []flakePackage
-	var errs error
 	for _, attribute := range attributes {
 		packages, err := list(attribute, sources)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("evaluating %s: %w", attribute, err))
+			expanded = append(expanded, flakePackage{path: attribute, err: fmt.Errorf("evaluating %s: %w", attribute, err)})
 			continue
 		}
 		if len(packages) != 1 || packages[0].path != attribute {
@@ -90,7 +91,16 @@ func expandPackages(attributes []string, sources bool, list packageLister) ([]fl
 		}
 		expanded = append(expanded, packages...)
 	}
-	return expanded, errs
+	return expanded
+}
+
+// evaluationErrors joins the errors of the packages that could not be evaluated.
+func evaluationErrors(packages []flakePackage) error {
+	var errs error
+	for _, pkg := range packages {
+		errs = errors.Join(errs, pkg.err)
+	}
+	return errs
 }
 
 // buildPackages builds everything of the packages that releasing them builds: each output,
