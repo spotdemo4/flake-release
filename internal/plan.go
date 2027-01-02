@@ -281,7 +281,7 @@ func planPublication(cfg config, provider releaseProvider, ready preparedRelease
 		node.note = "already published, waiting for approval on npmjs.com"
 	case existing.npm != nil:
 		node.note = "already published, still being validated"
-	case len(existing.remaining) > 0 || len(existing.missingPublications) > 0:
+	case len(existing.remaining) > 0 || len(existing.missingPublications) > 0 || existing.partlyServed:
 		node.note = "partly published"
 	}
 	return node

@@ -80,6 +80,17 @@ func verifyMavenCentralPackage(set *packagePublicationSet, publication *packageP
 	if err := validateMavenCentralRepository(publication.kind, repository, groupID, artifactID, publication.version); err != nil {
 		return err
 	}
+	if publication.partlyServed {
+		missing, err := removePublishedMavenCentralArtifacts(set.cfg, repository)
+		if err != nil {
+			return err
+		}
+		if !missing {
+			status("Maven Central already has everything that the build publishes")
+			publication.served = true
+			return nil
+		}
+	}
 	bundle := filepath.Join(staging, "bundle.zip")
 	status("signing bundle")
 	if err := writeMavenCentralBundle(repository, bundle, signer); err != nil {
@@ -264,6 +275,50 @@ func hasMavenArtifactPom(groupDir string, version string) bool {
 		}
 	}
 	return false
+}
+
+// removePublishedMavenCentralArtifacts removes the artifacts that Maven Central already has
+// from the local repository, since it refuses a bundle with any of them, and reports whether
+// others are left.
+func removePublishedMavenCentralArtifacts(cfg config, repository string) (bool, error) {
+	var poms []string
+	err := filepath.WalkDir(repository, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr == nil && !entry.IsDir() && strings.HasSuffix(path, ".pom") {
+			poms = append(poms, path)
+		}
+		return walkErr
+	})
+	if err != nil {
+		return false, err
+	}
+	missing := false
+	for _, pom := range poms {
+		// Each is at <group>/<artifact>/<version>/<artifact>-<version>.pom.
+		versionDir := filepath.Dir(pom)
+		artifactDir := filepath.Dir(versionDir)
+		group, err := filepath.Rel(repository, filepath.Dir(artifactDir))
+		if err != nil {
+			return false, err
+		}
+		coordinates := mavenCoordinates{
+			groupID:    strings.ReplaceAll(filepath.ToSlash(group), "/", "."),
+			artifactID: filepath.Base(artifactDir),
+			version:    filepath.Base(versionDir),
+		}
+		existing, err := lookupMavenCentral(cfg.mavenCentralUsername, cfg.mavenCentralToken, coordinates.name(), coordinates.version)
+		if err != nil {
+			return false, fmt.Errorf("checking whether Maven Central has %s: %w", coordinates, err)
+		}
+		if !existing.served {
+			missing = true
+			continue
+		}
+		status("leaving out %s, which Maven Central already has", coordinates)
+		if err := os.RemoveAll(versionDir); err != nil {
+			return false, err
+		}
+	}
+	return missing, nil
 }
 
 // isMavenRepositoryMetadata reports whether path is a checksum, signature, or

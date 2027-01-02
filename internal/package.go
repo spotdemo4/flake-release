@@ -176,6 +176,9 @@ type packagePublication struct {
 	// served is set when the registry already has the version, so it is neither
 	// verified nor published again.
 	served bool
+	// partlyServed is set when Maven Central has some of the publications that a Gradle
+	// build lists. Verification then builds the version to find what is missing.
+	partlyServed bool
 	// staged is the release that hex.pm holds until a package owner approves it.
 	// Dependents in the run wait for its approval until approvalDeadline, and
 	// approvalErr records why a wait ended without it.

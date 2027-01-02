@@ -1,6 +1,7 @@
 package flakerelease
 
 import (
+	"archive/zip"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -327,6 +328,69 @@ func TestPartiallyPublishedGradleVersionPublishesOnlyTheMissingPublications(t *t
 	}
 	if !set.packages[0].published {
 		t.Fatal("publication was not marked published")
+	}
+}
+
+// A project of a multi-project build may keep its publication out of a build that starts at
+// the root, such as one that is released on its own. Gradle lists the publication there all the
+// same, so only the build shows which ones the version has on Maven Central.
+func TestPartlyPublishedMavenCentralVersionUploadsOnlyWhatIsMissing(t *testing.T) {
+	const published = `{"published":true}`
+	key, _ := testSigningKey(t, "")
+	for _, test := range []struct {
+		name  string
+		built []string
+		want  []string
+	}{
+		{name: "nothing is missing", built: []string{"app-runtime"}},
+		{name: "a publication is missing", built: []string{"app-runtime", "app-compiler"}, want: []string{"app-compiler"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := useRegistryServer(t, map[string]string{
+				"/api/v1/publisher/published?name=app-runtime&namespace=com.example&version=1.2.3": published,
+			})
+			listings := 0
+			set := gradleLookupSet(t, server, &listings)
+			set.packages = set.packages[1:]
+			set.releaseTag = parseReleaseTag("v1.2.3")
+			set.cfg.mavenCentralSigningKey = key
+			listing := set.commands.(fakePackageCommandRunner)
+			listing.runFunc = func(options commandOptions) error {
+				repository := filepath.Join(filepath.Dir(options.args[1]), "repository")
+				for _, artifact := range test.built {
+					writeCentralTestArtifact(t, repository, artifact, centralTestPom, "sources", "javadoc")
+				}
+				return nil
+			}
+			set.commands = listing
+			if err := set.checkRegistries(); err != nil {
+				t.Fatal(err)
+			}
+			if err := set.verify(nil); err != nil {
+				t.Fatal(err)
+			}
+			publication := set.packages[0]
+			if publication.served != (len(test.want) == 0) {
+				t.Fatalf("served = %t; want it only when nothing is missing", publication.served)
+			}
+			var artifacts []string
+			for _, bundle := range publication.artifacts {
+				archive, err := zip.OpenReader(bundle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = archive.Close() }()
+				for _, file := range archive.File {
+					artifact := strings.Split(file.Name, "/")[2]
+					if !slices.Contains(artifacts, artifact) {
+						artifacts = append(artifacts, artifact)
+					}
+				}
+			}
+			if !slices.Equal(artifacts, test.want) {
+				t.Fatalf("bundled artifacts = %q; want %q", artifacts, test.want)
+			}
+		})
 	}
 }
 
