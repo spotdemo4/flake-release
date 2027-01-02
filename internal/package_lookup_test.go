@@ -268,10 +268,9 @@ func TestLookupGradleNeedsEveryPublication(t *testing.T) {
 	if host, want := set.packages[0], []string{":compiler:publishMavenPublicationToFlakeReleaseRepository"}; !slices.Equal(host.publishTasks, want) {
 		t.Fatalf("Forgejo publish tasks = %q; want %q", host.publishTasks, want)
 	}
-	// The Central Portal publishes a deployment as a whole, so the build is published
-	// to it again.
-	if central := set.packages[1]; len(central.publishTasks) != 0 {
-		t.Fatalf("Maven Central publish tasks = %q; want none", central.publishTasks)
+	// What Maven Central lacks of the version is only known once it is built.
+	if central := set.packages[1]; !central.partlyServed || len(central.publishTasks) != 0 {
+		t.Fatalf("Maven Central publication = partly served %t with publish tasks %q; want it partly served without any", central.partlyServed, central.publishTasks)
 	}
 	for _, want := range []string{
 		"Forgejo has only some of its publications, so only the missing ones are published: com.example:app-compiler:1.2.3",
@@ -363,6 +362,10 @@ func TestPartlyPublishedMavenCentralVersionUploadsOnlyWhatIsMissing(t *testing.T
 				return nil
 			}
 			set.commands = listing
+			ready := preparedRelease{releaseGroup: releaseGroup{tag: set.releaseTag}, publications: set}
+			if node := planPublication(set.cfg, set.provider, ready, set.packages[0]); node.note != "partly published" {
+				t.Fatalf("planPublication() = %#v; want it partly published", node)
+			}
 			if err := set.checkRegistries(); err != nil {
 				t.Fatal(err)
 			}
